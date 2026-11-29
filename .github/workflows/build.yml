@@ -1,5 +1,10 @@
 name: Build and release ISFLab
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -53,15 +58,18 @@ jobs:
           sudo apt-get install -y pkg-config libgl1-mesa-dev libxkbcommon-dev libxcb-cursor0 xvfb xauth \
             libgl1-mesa-dri libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-bad
       - uses: actions/setup-dotnet@v4 # OMT: libomt is built with .NET Native AOT
+        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
         with:
           dotnet-version: '8.0.x'
       - name: Build the OMT runtime (libomt and libvmx, MIT, from source)
+        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
         shell: bash
         run: |
           py=python3
           if [[ "$RUNNER_OS" == Windows ]]; then py=python; fi
           "$py" scripts/build_omt.py "$RUNNER_TEMP/omt"
       - name: Release file suffix
+        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
         shell: bash
         run: |
           suffix=""
@@ -96,8 +104,10 @@ jobs:
         env:
           LIBGL_ALWAYS_SOFTWARE: '1'
       - run: cmake --install build-ci --config Release --prefix "${{ github.workspace }}/package"
+        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
       # Where ISFLab looks for libomt first: next to the application (Frameworks in the macOS bundle)
       - name: Add the OMT runtime to the package
+        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
         shell: bash
         run: |
           if [[ "$RUNNER_OS" == macOS ]]; then
@@ -113,7 +123,7 @@ jobs:
             mkdir -p package/licenses && cp "$RUNNER_TEMP/omt/OMT-LICENSES.txt" package/licenses/
           fi
       - name: Sign and archive macOS bundle
-        if: runner.os == 'macOS'
+        if: (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && runner.os == 'macOS'
         run: |
           app_name="$(python3 -c 'import json; print(json.load(open("build-ci/application.json"))["name"])')"
           app="package/$app_name.app"
@@ -153,7 +163,7 @@ jobs:
           codesign --verify --deep --strict "$app"
           ditto -c -k --keepParent "$app" "ISFLab-macos-${{ matrix.arch }}${TAG_SUFFIX}.zip"
       - name: Bundle Windows runtime DLLs alongside ISFLab
-        if: runner.os == 'Windows'
+        if: (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && runner.os == 'Windows'
         shell: pwsh
         run: |
           $bin = "package/bin"
@@ -172,7 +182,7 @@ jobs:
           }
           if (!$qtPlatform) { throw "The Qt Windows platform plugin is missing" }
       - name: Build Windows installer
-        if: runner.os == 'Windows'
+        if: (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && runner.os == 'Windows'
         shell: pwsh
         run: |
           choco install nsis --yes --no-progress
@@ -190,10 +200,12 @@ jobs:
           if ($installer.ExitCode -ne 0) { throw "Installer failed: $($installer.ExitCode)" }
           if (!(Test-Path (Join-Path $clean "app/bin/$($app.name).exe"))) { throw "The installed executable is missing" }
       - name: Archive Linux executable
-        if: runner.os == 'Linux'
+        if: (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && runner.os == 'Linux'
         run: tar -C package -czf "ISFLab-linux-x64${TAG_SUFFIX}.tar.gz" .
       - uses: actions/upload-artifact@v4
+        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
         with:
+          compression-level: 0
           name: ISFLab-${{ matrix.artifact }}
           path: |
             ISFLab-*.zip
