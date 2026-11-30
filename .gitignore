@@ -2,7 +2,6 @@
 /build/
 /build-*/
 /dist/
-/examples/community/
 __pycache__/
 *.pyc
 /package/

@@ -1,7 +1,9 @@
 #pragma once
 #include "Library.h"
+#include <QList>
 #include <QMap>
 #include <QHash>
+#include <QPixmap>
 #include <QSet>
 #include <QWidget>
 #include <atomic>
@@ -14,7 +16,9 @@ class QLineEdit;
 class QPushButton;
 class QSettings;
 class QMenu;
+class QStackedWidget;
 class QThread;
+class QTimer;
 class QToolButton;
 class QTreeWidget;
 class QTreeWidgetItem;
@@ -119,6 +123,16 @@ private:
     QString toolTipOf(const ShaderEntry &entry) const; // path, categories and tags
     void updateRow(const QString &path); // after a preview error came or went: its kind, badge and tooltip only
 
+    // Row stills: one shader is rendered per timer tick (the offscreen OpenGL surface needs the GUI thread), visible rows
+    // only, and each one is kept until its source changes
+    void requestThumbnail(const QString &path);
+    void dropThumbnail(const QString &path);
+    void renderNextThumbnail();
+    QHash<QString, QPixmap> thumbnails;
+    QList<QString> thumbnailQueue;
+    QSet<QString> thumbnailQueued;
+    QTimer *thumbnailTimer;
+
     // What applyFilter walks, built by refresh(): every shader with its row and cache, so that a pass over thousands of
     // rows does no lookup by path (they share long prefixes: comparing them is what costs)
     struct RowRef {
@@ -175,5 +189,6 @@ private:
     QSet<QString> uncheckedCategories;
     QStringList categoryNames;
     QLineEdit *search, *categorySearch;
-    QLabel *count;
+    QLabel *count, *emptyHint;
+    QStackedWidget *treeStack;
 };
