@@ -36,6 +36,8 @@ class ShaderEngine : public QObject, protected QOpenGLFunctions {
 public:
     ShaderEngine();
     ~ShaderEngine() override;
+    // The OpenGL version every context that renders shaders asks for; call before the QGuiApplication exists.
+    static void configureDefaultFormat();
 
     // The caller owns the GL context and keeps it current for initialization,
     // rendering, cleanup, and changes that may release a live input.

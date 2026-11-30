@@ -48,6 +48,29 @@ The read-back is asynchronous (three pixel buffers, mapped two frames later), al
 
 Each output can be left out of the build with `-DISFLAB_OUTPUT_SYPHON=OFF`, `-DISFLAB_OUTPUT_SPOUT=OFF`, `-DISFLAB_OUTPUT_V4L2=OFF` or `-DISFLAB_OUTPUT_OMT=OFF`. Preferences holds the output name, the virtual webcam device and the OMT quality.
 
+## Shader thumbnails in the file browser
+
+ISFLab shows ISF shaders (`.fs`, `.isf`) as a frame of themselves in the file browser, rendered like its preview: filters on the test card, transitions halfway, generators a moment after they start. A shader that does not render gets a card with its name and type; a `.fs` file without the ISF header keeps its usual icon.
+
+| Platform | What you get | Setup |
+| --- | --- | --- |
+| **macOS** | Finder icons and the space-bar Quick Look preview (with the description, credit, categories and inputs) | Move ISFLab to Applications and open it once. If Finder still shows text icons, log out and back in: Quick Look keeps the extension it chose for a file type. The extensions are listed in System Settings → General → Login Items & Extensions → Quick Look. |
+| **Windows** | Explorer thumbnails | Open ISFLab once: it registers the thumbnails for your account. |
+| **Linux** | Thumbnails in file managers that use thumbnailers (Nautilus, Nemo, Caja, Thunar with Tumbler) | Installed with ISFLab (`cmake --install`). From the archive, see below. |
+
+From the Linux archive, in its folder:
+
+```sh
+mkdir -p ~/.local/share/thumbnailers ~/.local/share/mime/packages
+sed "s|isflab-thumbnail|$PWD/bin/isflab-thumbnail|g" share/thumbnailers/studio.pixelstereo.isflab.thumbnailer > ~/.local/share/thumbnailers/studio.pixelstereo.isflab.thumbnailer
+cp share/mime/packages/studio.pixelstereo.isflab.xml ~/.local/share/mime/packages/
+update-mime-database ~/.local/share/mime
+```
+
+Nautilus runs thumbnailers in a sandbox that only sees `/usr`: for it, install ISFLab under `/usr`. KDE's Dolphin uses its own thumbnail plugins and does not show them.
+
+`isflab-thumbnail <shader> <output.png> [size]` writes the same picture from the command line.
+
 Open **File → Load examples** to try all three shader types.
 
 Push a version tag such as `v0.0.1` to publish macOS, Windows and Linux archives through GitHub Actions.

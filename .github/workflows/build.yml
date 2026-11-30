@@ -159,6 +159,15 @@ jobs:
           while IFS= read -r -d '' bundle; do
             codesign --force --sign - "$bundle"
           done < <(find "$app/Contents" -depth -type d \( -name '*.framework' -o -name '*.bundle' -o -name '*.app' \) -print0)
+          # The Quick Look extensions, signed again with their entitlements (the loop above signed their executable
+          # without): macOS loads an app extension only when it runs in the App Sandbox
+          extensions=0
+          while IFS= read -r -d '' extension; do
+            codesign --force --sign - --entitlements src/quicklook/Extension.entitlements "$extension"
+            codesign -d --entitlements - "$extension" 2>/dev/null | grep -q com.apple.security.app-sandbox
+            extensions=$((extensions + 1))
+          done < <(find "$app/Contents/PlugIns" -maxdepth 1 -name '*.appex' -print0)
+          test "$extensions" -eq 2
           codesign --force --sign - "$app"
           codesign --verify --deep --strict "$app"
           ditto -c -k --keepParent "$app" "ISFLab-macos-${{ matrix.arch }}${TAG_SUFFIX}.zip"
@@ -177,7 +186,7 @@ jobs:
           Get-ChildItem package -Recurse -Filter "vc_redist*.exe" -ErrorAction SilentlyContinue | Remove-Item -Force
           $qtPlatform = Get-ChildItem package -Recurse -File -Filter qwindows.dll | Select-Object -First 1
           $appExe = "$appName.exe"
-          foreach ($file in @($appExe, "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll")) {
+          foreach ($file in @($appExe, "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "isflab-thumbnail.exe", "isflab-thumbnail-provider.dll")) {
             if (!(Test-Path (Join-Path $bin $file))) { throw "Missing portable Windows dependency: $file" }
           }
           if (!$qtPlatform) { throw "The Qt Windows platform plugin is missing" }
@@ -201,7 +210,11 @@ jobs:
           if (!(Test-Path (Join-Path $clean "app/bin/$($app.name).exe"))) { throw "The installed executable is missing" }
       - name: Archive Linux executable
         if: (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && runner.os == 'Linux'
-        run: tar -C package -czf "ISFLab-linux-x64${TAG_SUFFIX}.tar.gz" .
+        run: |
+          test -x package/bin/isflab-thumbnail
+          test -f package/share/thumbnailers/studio.pixelstereo.isflab.thumbnailer
+          test -f package/share/mime/packages/studio.pixelstereo.isflab.xml
+          tar -C package -czf "ISFLab-linux-x64${TAG_SUFFIX}.tar.gz" .
       - uses: actions/upload-artifact@v4
         if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
         with:
