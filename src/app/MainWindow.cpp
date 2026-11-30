@@ -61,8 +61,9 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
 
     bin = new MediaBin;
     actions = new LibraryActions(this, bin, this);
-    libraryDock = new QDockWidget("Library", this);
+    libraryDock = new QDockWidget("ISF BIN", this);
     libraryDock->setWidget(bin);
+    libraryDock->setFeatures(QDockWidget::NoDockWidgetFeatures);
     addDockWidget(Qt::LeftDockWidgetArea, libraryDock);
 
     previewPanel = new PreviewPanel;
@@ -75,12 +76,14 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     scroll->setWidget(parameters);
     scroll->setWidgetResizable(true);
     scroll->setMinimumWidth(220);
-    paramsDock = new QDockWidget("Preview Parameters", this);
+    paramsDock = new QDockWidget("ISF Parameters", this);
     paramsDock->setWidget(scroll);
+    paramsDock->setFeatures(QDockWidget::NoDockWidgetFeatures);
     splitDockWidget(libraryDock, paramsDock, Qt::Horizontal);
 
     editorDock = new QDockWidget("ISF Editor", this);
     editorDock->setWidget(createEditorArea());
+    editorDock->setFeatures(QDockWidget::NoDockWidgetFeatures);
     addDockWidget(Qt::BottomDockWidgetArea, editorDock);
 
     createMenusAndToolbar();
