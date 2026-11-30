@@ -51,11 +51,9 @@ void apply(QApplication &app) {
     // this application's own structure, written with the same colour tokens
     pxs::apply(app, pxs::graphite(), QStringLiteral(R"(
 QMainWindow::separator { background:@midlight; width:1px; height:1px; }
-QToolBar#commandBar { background:@button; border:0; border-bottom:1px solid @midlight; spacing:6px; padding:7px 11px; }
-QLabel#brand { color:@muted; font-size:17px; font-weight:700; padding-right:7px; }
-QLabel#version { color:@muted; background:@midlight; border:1px solid @border; border-radius:5px; padding:3px 6px; }
 QLabel#sectionTitle { color:@muted; font-size:11px; font-weight:700; letter-spacing:1px; }
 QLabel#quiet { color:@muted; font-size:11px; }
+QLabel#emptyHint { color:@muted; font-size:13px; padding:24px; border:1px dashed @border; border-radius:8px; }
 QWidget#libraryPanel { background:@window; }
 QWidget#categoryPanel { background:@button; border-radius:7px; }
 QWidget#libraryFooter { background:@button; border:1px solid @midlight; border-radius:6px; }
@@ -71,8 +69,9 @@ QPushButton:checked, QToolButton:checked { background:@light; border-color:@bord
 QPushButton#primary { background:@fill; color:@border; border-color:@link; font-weight:600; }
 QPushButton#testCard:checked { background:@fill; color:@border; border-color:@link; font-weight:600; }
 QPushButton#primary:hover { background:@fill; }
-QToolButton#command { padding:4px 7px; background:transparent; border-color:transparent; }
-QToolButton#command:hover { background:@midlight; border-color:@border; }
+QToolButton#filterChip { padding:5px 9px; font-weight:600; color:@muted; background:@button; border-color:@midlight; }
+QToolButton#filterChip:hover { color:@text; background:@midlight; border-color:@border; }
+QToolButton#filterChip:checked { color:@text; background:@light; border-color:@border; }
 QPushButton[filterTab="true"] { padding:4px 5px; font-weight:600; background:@button; border-bottom:2px solid @border; }
 QPushButton[filterTab="true"]:checked { background:@light; border-color:@border; }
 QPushButton#allTypes:checked { background:@fill; color:@border; border-color:@link; }
@@ -128,10 +127,18 @@ public:
         font.setWeight(group || active ? QFont::DemiBold : QFont::Normal);
         p->setFont(font);
         if (i.column() == 0) {
-            const auto symbol = icon(group ? Icon::Folder : Icon::File, group ? QColor("#8394b3") : QColor("#a5a5ae"));
-            symbol.paint(p, QRect(rect.left() + 4, rect.center().y() - 8, 16, 16));
+            // A shader row shows its still in a small 16:9 slot; a folder keeps its icon
+            const QRect slot(rect.left() + 4, rect.center().y() - 13, 48, 27);
+            if (group) {
+                icon(Icon::Folder, QColor("#8394b3")).paint(p, QRect(rect.left() + 4, rect.center().y() - 8, 16, 16));
+            } else if (const auto thumb = i.data(ThumbRole).value<QPixmap>(); !thumb.isNull()) {
+                p->setRenderHint(QPainter::SmoothPixmapTransform);
+                p->drawPixmap(slot, thumb);
+            } else {
+                icon(Icon::File, QColor("#a5a5ae")).paint(p, QRect(slot.center().x() - 8, slot.center().y() - 8, 16, 16));
+            }
             p->setPen(group ? QColor("#c9c9d1") : kind == ISFType::Unknown ? QColor("#ff9292") : QColor("#eeeeef"));
-            const auto label = rect.adjusted(25, 0, -3, 0);
+            const auto label = rect.adjusted(group ? 25 : 58, 0, -3, 0);
             const auto origin = i.data(OriginRole).toString();
             const auto nameRect = origin.isEmpty() ? label : label.adjusted(0, 0, 0, -15);
             p->drawText(nameRect, Qt::AlignLeft | Qt::AlignVCenter,

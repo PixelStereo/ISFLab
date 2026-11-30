@@ -195,20 +195,20 @@ void MainWindow::restoreSession() {
 
 void MainWindow::createMenusAndToolbar() {
     auto *file = menuBar()->addMenu("&File");
-    auto *openFolder = file->addAction("Import folder…", this, [this] {
+    file->addAction("Import folder…", this, [this] {
         const auto path = QFileDialog::getExistingDirectory(this, "Import ISF folder", folder);
         if (!path.isEmpty()) importPaths({path});
     });
-    auto *openFiles = file->addAction("Import shaders…", QKeySequence::Open, this, [this] {
+    file->addAction("Import shaders…", QKeySequence::Open, this, [this] {
         importPaths(QFileDialog::getOpenFileNames(this, "Import ISF shaders", folder, ISFScanner::shaderFileFilter()));
     });
-    auto *reloadAction = file->addAction("Reload Shader from Disk", QKeySequence(Qt::CTRL | Qt::Key_R), this, [this] {
+    file->addAction("Reload Shader from Disk", QKeySequence(Qt::CTRL | Qt::Key_R), this, [this] {
         // the shaders selected in the list, or the one open
         auto paths = bin->selectedPaths();
         if (paths.isEmpty() && document->isOpen()) paths << document->path();
         reloadShaders(paths);
     });
-    auto *reloadAllAction = file->addAction("Reload All Shaders from Disk", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_R), this,
+    file->addAction("Reload All Shaders from Disk", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_R), this,
                                             [this] { reloadShaders(bin->shaders().keys()); });
     file->addAction("Load examples", this, [this] {
 #ifdef Q_OS_MACOS
@@ -219,18 +219,6 @@ void MainWindow::createMenusAndToolbar() {
 #endif
         if (QFileInfo(path).isDir()) importPaths({path});
         else QMessageBox::information(this, "Load examples", "Install ISFLab to load the bundled examples.");
-    });
-    file->addAction("Load community shaders…", this, [this] {
-        QDir root(QCoreApplication::applicationDirPath());
-        for (int depth = 0; depth < 6; ++depth) {
-            if (root.exists("examples/community/manifest.json")) {
-                importPaths({root.filePath("examples/community")}, false);
-                return;
-            }
-            if (!root.cdUp()) break;
-        }
-        const auto path = QFileDialog::getExistingDirectory(this, "Open the community shader collection", folder);
-        if (!path.isEmpty()) importPaths({path}, false);
     });
     file->addAction("New shader…", QKeySequence::New, this, [this] {
         if (!resolveChanges()) return;
@@ -256,9 +244,14 @@ void MainWindow::createMenusAndToolbar() {
     });
     file->addAction("Save shader", QKeySequence::Save, this, &MainWindow::save);
     file->addSeparator();
-    auto *exportAction = file->addAction("Export filtered shaders…", this, [this] { actions->exportFiltered(); });
-    auto *zipAction = file->addAction("Export filtered ZIP…", this, [this] { actions->exportFiltered(true); });
-    auto *organizeAction = file->addAction("Organize a folder…", this, [this] { actions->organize(); });
+    auto *exportMenu = file->addMenu("Export");
+    exportMenu->addAction("Export filtered shaders…", this, [this] { actions->exportFiltered(); });
+    exportMenu->addAction("Export filtered ZIP…", this, [this] { actions->exportFiltered(true); });
+    exportMenu->addSeparator();
+    exportMenu->addAction("Repair Filtered ERR…", this, [this] { actions->repairErrors(bin->filteredErrors()); });
+    exportMenu->addAction("Move ERR to Folder…", this, [this] { actions->moveErrors(); });
+    exportMenu->addSeparator();
+    exportMenu->addAction("Organize a folder…", this, [this] { actions->organize(); });
     file->addSeparator();
     auto *preferences = file->addAction("Preferences…", this, [this] {
         QDialog dialog(this);
@@ -332,50 +325,6 @@ void MainWindow::createMenusAndToolbar() {
     });
     about->setMenuRole(QAction::AboutRole);
 
-    auto *toolbar = addToolBar("ISFLab");
-    toolbar->setObjectName("commandBar");
-    toolbar->setMovable(false);
-    toolbar->setIconSize(QSize(17, 17));
-    auto *brandIcon = plainLabel();
-    brandIcon->setPixmap(brandLogo.pixmap(QSize(24, 24), devicePixelRatioF()));
-    toolbar->addWidget(brandIcon);
-    auto *brand = plainLabel("ISFLab");
-    brand->setObjectName("brand");
-    toolbar->addWidget(brand);
-    auto *version = plainLabel("v" ISFLAB_VERSION);
-    version->setObjectName("version");
-    toolbar->addWidget(version);
-    toolbar->addSeparator();
-    const auto command = [toolbar](QAction *action, const QString &label, AppStyle::Icon icon) {
-        auto *button = new QToolButton;
-        button->setObjectName("command");
-        button->setDefaultAction(action);
-        button->setText(label);
-        button->setIcon(AppStyle::icon(icon));
-        button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-        toolbar->addWidget(button);
-    };
-    command(openFiles, "Import files", AppStyle::Icon::File);
-    command(openFolder, "Import folder", AppStyle::Icon::Folder);
-    toolbar->addSeparator();
-    command(reloadAction, "Reload", AppStyle::Icon::Reload);
-    command(reloadAllAction, "Reload all", AppStyle::Icon::Reload);
-    toolbar->addSeparator();
-    auto *exportMenu = new QMenu(toolbar);
-    exportMenu->addAction(exportAction);
-    exportMenu->addAction(zipAction);
-    exportMenu->addSeparator();
-    exportMenu->addAction(organizeAction);
-    exportMenu->addAction("Repair Filtered ERR…", this, [this] { actions->repairErrors(bin->filteredErrors()); });
-    exportMenu->addAction("Move ERR to Folder…", this, [this] { actions->moveErrors(); });
-    auto *exportButton = new QToolButton;
-    exportButton->setObjectName("command");
-    exportButton->setText("Export");
-    exportButton->setIcon(AppStyle::icon(AppStyle::Icon::Export));
-    exportButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    exportButton->setPopupMode(QToolButton::InstantPopup);
-    exportButton->setMenu(exportMenu);
-    toolbar->addWidget(exportButton);
 }
 
 void MainWindow::dragEnterEvent(QDragEnterEvent *event) {

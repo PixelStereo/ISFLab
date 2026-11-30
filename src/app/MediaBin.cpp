@@ -2,6 +2,7 @@
 #include "AppStyle.h"
 #include "SettingsKeys.h"
 #include "ShaderTypes.h"
+#include "ShaderThumbnail.h"
 #include "UiHelpers.h"
 #include <QApplication>
 #include <QCheckBox>
@@ -19,7 +20,9 @@
 #include <QMessageBox>
 #include <QSettings>
 #include <QSignalBlocker>
+#include <QStackedWidget>
 #include <QThread>
+#include <QTimer>
 #include <QToolButton>
 #include <QTreeWidget>
 #include <QTreeWidgetItemIterator>
@@ -32,6 +35,9 @@
 
 MediaBin::MediaBin(QWidget *parent) : QWidget(parent) {
     setObjectName("libraryPanel");
+    thumbnailTimer = new QTimer(this);
+    thumbnailTimer->setInterval(0);
+    connect(thumbnailTimer, &QTimer::timeout, this, &MediaBin::renderNextThumbnail);
     auto *left = new QVBoxLayout(this);
     left->setContentsMargins(10, 12, 10, 9);
     left->setSpacing(8);
@@ -76,16 +82,20 @@ MediaBin::MediaBin(QWidget *parent) : QWidget(parent) {
         (info.primary ? typeLayout : otherTypes)->addWidget(tab, 1);
         connect(tab, &QPushButton::toggled, this, &MediaBin::applyFilter);
     }
+    // Tags and categories share one row of matching chips
     tagButton = new QToolButton;
+    tagButton->setObjectName("filterChip");
     tagButton->setText("Tag: all");
     tagButton->setToolTip("Show one of your tags: collections of shaders you make from the right-click menu");
     tagButton->setPopupMode(QToolButton::InstantPopup);
+    tagButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    tagButton->setArrowType(Qt::DownArrow);
     tagButton->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     auto *tagMenu = new QMenu(tagButton);
     tagButton->setMenu(tagMenu);
     connect(tagMenu, &QMenu::aboutToShow, this, [this, tagMenu] { fillTagMenu(tagMenu); });
     categoryButton = new QToolButton;
-    categoryButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    categoryButton->setObjectName("filterChip");
     categoryButton->setCheckable(true);
     categoryButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     categoryButton->setArrowType(Qt::RightArrow);
@@ -163,7 +173,13 @@ MediaBin::MediaBin(QWidget *parent) : QWidget(parent) {
         tree->setRootIsDecorated(!enabled);
         refresh();
     });
-    for (auto *widget : QList<QWidget *>{search, typeRow, tagButton, categoryButton, categoryPanel}) left->addWidget(widget);
+    auto *chipRow = new QHBoxLayout;
+    chipRow->setSpacing(6);
+    chipRow->addWidget(tagButton, 1);
+    chipRow->addWidget(categoryButton, 1);
+    for (auto *widget : QList<QWidget *>{search, typeRow}) left->addWidget(widget);
+    left->addLayout(chipRow);
+    left->addWidget(categoryPanel);
     auto *binOptions = new QHBoxLayout;
     binOptions->addWidget(count, 1);
     auto *binSettings = new QToolButton;
@@ -182,7 +198,13 @@ MediaBin::MediaBin(QWidget *parent) : QWidget(parent) {
     binSettings->setMenu(binMenu);
     binOptions->addWidget(binSettings);
     left->addLayout(binOptions);
-    left->addWidget(tree, 1);
+    emptyHint = plainLabel("No shaders yet\n\nDrop ISF files or folders here,\nor use File › Import");
+    emptyHint->setObjectName("emptyHint");
+    emptyHint->setAlignment(Qt::AlignCenter);
+    treeStack = new QStackedWidget;
+    treeStack->addWidget(tree);
+    treeStack->addWidget(emptyHint);
+    left->addWidget(treeStack, 1);
     auto *footer = new QWidget;
     footer->setObjectName("libraryFooter");
     auto *footerLayout = new QVBoxLayout(footer);
@@ -296,8 +318,42 @@ void MediaBin::setSource(const QString &path, const QByteArray &source) {
     const auto entry = entries.find(path);
     if (entry != entries.end()) entry->setSource(source);
     cache.remove(path);
+    dropThumbnail(path);
     categoriesDirty = true;
     refsDirty = true;
+}
+
+// Still of a shader row, drawn by the row delegate. Only a visible row is rendered; applyFilter() asks again when it shows
+void MediaBin::requestThumbnail(const QString &path) {
+    const auto *item = rows.value(path);
+    if (!item || item->isHidden() || thumbnails.contains(path) || thumbnailQueued.contains(path)) return;
+    thumbnailQueued.insert(path);
+    thumbnailQueue << path;
+    thumbnailTimer->start();
+}
+
+void MediaBin::dropThumbnail(const QString &path) {
+    thumbnails.remove(path); // the row keeps its old still until the new one is rendered
+    requestThumbnail(path);
+}
+
+void MediaBin::renderNextThumbnail() {
+    if (thumbnailQueue.isEmpty()) {
+        thumbnailTimer->stop();
+        return;
+    }
+    const QString path = thumbnailQueue.takeFirst();
+    thumbnailQueued.remove(path);
+    const auto entry = entries.constFind(path);
+    auto *item = rows.value(path);
+    if (entry == entries.cend() || !item || item->isHidden()) return;
+    constexpr int stillWidth = 96; // the row shows it at 48 pixels: sharp on Retina screens
+    QImage image;
+    if (const auto header = entry->previewHeader()) image = ShaderThumbnail::render(entry->source, *header, path, stillWidth);
+    if (image.isNull()) image = ShaderThumbnail::card(QFileInfo(path).completeBaseName(), binType(*entry), stillWidth);
+    const QPixmap still = QPixmap::fromImage(image);
+    thumbnails.insert(path, still);
+    item->setData(0, AppStyle::ThumbRole, QVariant::fromValue(still));
 }
 
 void MediaBin::addFiles(const QStringList &files, const QString &group) {
@@ -309,12 +365,7 @@ void MediaBin::addFiles(const QStringList &files, const QString &group) {
         const auto entry = ShaderEntry::read(canonical);
         if (entry) {
             entries.insert(canonical, *entry);
-            QString groupPath = group.isEmpty() ? QFileInfo(canonical).absolutePath() : group;
-            if (QDir(groupPath).exists("manifest.json") && QFileInfo(groupPath).fileName() == "community") {
-                const auto segments = QDir(groupPath).relativeFilePath(canonical).split('/');
-                if (segments.size() >= 3) groupPath = QDir(groupPath).filePath(segments[0] + "/" + segments[1]);
-            }
-            entryGroups.insert(canonical, groupPath);
+            entryGroups.insert(canonical, group.isEmpty() ? QFileInfo(canonical).absolutePath() : group);
             ++added;
         }
         else ++failed;
@@ -340,6 +391,8 @@ void MediaBin::forget(const QStringList &paths) {
         entryGroups.remove(path);
         previewErrors.remove(path);
         cache.remove(path);
+        thumbnails.remove(path);
+        if (thumbnailQueued.remove(path)) thumbnailQueue.removeAll(path);
         if (active == path) active.clear();
     }
     bool tagsLost = false;
@@ -366,6 +419,9 @@ void MediaBin::clear() {
     entryGroups.clear();
     previewErrors.clear();
     cache.clear();
+    thumbnails.clear();
+    thumbnailQueue.clear();
+    thumbnailQueued.clear();
     active.clear();
     categoriesDirty = true;
     refsDirty = true;
@@ -391,6 +447,7 @@ void MediaBin::applyReloaded(const QString &path, ShaderEntry fresh) {
     entries[path] = std::move(fresh);
     previewErrors.remove(path); // what the preview said was about the old source
     cache.remove(path);
+    dropThumbnail(path);
     categoriesDirty = true;
     refsDirty = true;
 }
@@ -702,7 +759,10 @@ void MediaBin::applyFilter() {
         const bool shown = passes(entry, kind, *ref.cached);
         if (ref.item->isHidden() == shown) ref.item->setHidden(!shown);
         ++totalByType[int(kind)];
-        if (shown) { ++visible; ++shownByType[int(kind)]; ++shownByGroup[size_t(ref.group)]; }
+        if (shown) {
+            ++visible; ++shownByType[int(kind)]; ++shownByGroup[size_t(ref.group)];
+            requestThumbnail(entry.path);
+        }
     }
     for (auto it = groups.cbegin(); it != groups.cend(); ++it) {
         const int index = groupKeys.indexOf(it.key());
@@ -722,6 +782,7 @@ void MediaBin::applyFilter() {
         tree->setCurrentItem(rows.value(active), 0, QItemSelectionModel::NoUpdate);
     count->setText(QString("%1 of %2 shaders").arg(visible).arg(entries.size()) +
                    (loading ? QString(" · loading %1 more…").arg(pendingRestore.size()) : QString()));
+    treeStack->setCurrentWidget(entries.isEmpty() ? static_cast<QWidget *>(emptyHint) : tree);
 }
 
 void MediaBin::refresh() {
@@ -778,16 +839,12 @@ void MediaBin::refresh() {
             if (!parent) {
                 parent = new QTreeWidgetItem(tree);
                 parent->setFlags(parent->flags() & ~Qt::ItemIsSelectable);
-                auto label = QFileInfo(group).fileName();
-                auto owner = QFileInfo(group).dir();
-                QDir community = owner;
-                const bool communityGroup = community.cdUp() && community.dirName() == "community" && community.exists("manifest.json");
-                if (communityGroup) label = owner.dirName() + "/" + label;
+                const auto label = QFileInfo(group).fileName();
                 parent->setText(0, label == "examples" ? "Demo Shaders" : (label.isEmpty() ? group : label));
                 parent->setData(0, AppStyle::GroupRole, true);
                 parent->setData(1, AppStyle::GroupRole, true);
                 parent->setToolTip(0, group);
-                parent->setExpanded(!communityGroup);
+                parent->setExpanded(true);
                 groups.insert(group, parent);
             }
         }
@@ -807,13 +864,8 @@ void MediaBin::refresh() {
             inserted = true;
         }
         QString origin;
-        if (flatBin && nameCounts.value(c.foldedName) > 1) {
-            const QFileInfo file(entry.path);
-            QDir community = QFileInfo(group).dir();
-            if (community.cdUp() && community.dirName() == "community" && community.exists("manifest.json"))
-                origin = community.relativeFilePath(file.absolutePath());
-            else origin = QDir::toNativeSeparators(file.absolutePath());
-        }
+        if (flatBin && nameCounts.value(c.foldedName) > 1)
+            origin = QDir::toNativeSeparators(QFileInfo(entry.path).absolutePath());
         if (item->data(0, AppStyle::OriginRole).toString() != origin) item->setData(0, AppStyle::OriginRole, origin);
         const auto kind = binType(entry);
         item->setData(0, AppStyle::KindRole, int(kind));
