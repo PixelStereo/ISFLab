@@ -87,7 +87,7 @@ QPushButton#errorType:checked { background:@midlight; border-bottom-color:#e5a19
 QPushButton#generatorType:checked { background:@midlight; border-bottom-color:#84cfab; }
 QPushButton#effectType:checked { background:@midlight; border-bottom-color:#94bdf4; }
 QPushButton#transitionType:checked { background:@midlight; border-bottom-color:#caadeb; }
-QLineEdit, QAbstractSpinBox, QPlainTextEdit, QComboBox {
+QLineEdit, QPlainTextEdit, QComboBox {
     background:@base; color:@text; border:1px solid @midlight; border-radius:5px;
 }
 QLineEdit, QComboBox { padding:4px 6px; }

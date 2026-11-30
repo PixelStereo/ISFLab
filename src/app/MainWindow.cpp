@@ -11,6 +11,7 @@
 #include "ShaderPreview.h"
 #include "SourceEditor.h"
 #include "UiHelpers.h"
+#include <QActionGroup>
 #include <QAudioDevice>
 #include <QCloseEvent>
 #include <QComboBox>
@@ -97,11 +98,13 @@ QWidget *MainWindow::createEditorArea() {
     editor = new SourceEditor;
     new SourceHighlighter(editor->document());
     editor->setReadOnly(true);
-    editor->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    QFont codeFont = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+    codeFont.setPointSize(QSettings().value(SettingsKeys::EditorFontSize, 12).toInt());
+    editor->setFont(codeFont);
     editor->setPlaceholderText("Import a shader to edit its GLSL source.");
     vertexEditor = new SourceEditor;
     new SourceHighlighter(vertexEditor->document());
-    vertexEditor->setFont(editor->font());
+    vertexEditor->setFont(codeFont);
     sourceTabs->addTab(editor, "Fragment (.fs)");
     sourceTabs->addTab(vertexEditor, "Vertex (.vs)");
     sourceTabs->setTabVisible(1, false);
@@ -298,6 +301,22 @@ void MainWindow::createMenusAndToolbar() {
     preferences->setShortcut(QKeySequence::Preferences);
     file->addAction("Quit", QKeySequence::Quit, this, &QWidget::close);
     createOutputMenu();
+    auto *view = menuBar()->addMenu("&View");
+    auto *fontSizes = view->addMenu("Editor Font Size");
+    auto *sizeGroup = new QActionGroup(fontSizes);
+    sizeGroup->setExclusive(true);
+    for (const int size : {9, 10, 11, 12, 13, 14, 16, 18, 20, 24}) {
+        auto *action = fontSizes->addAction(QString("%1 pt").arg(size), this, [this, size] {
+            QFont font = editor->font();
+            font.setPointSize(size);
+            editor->setFont(font);
+            vertexEditor->setFont(font);
+            QSettings().setValue(SettingsKeys::EditorFontSize, size);
+        });
+        action->setCheckable(true);
+        action->setChecked(size == editor->font().pointSize());
+        sizeGroup->addAction(action);
+    }
     const QIcon brandLogo(":/assets/ISFLab-rounded.png");
     auto *about = menuBar()->addMenu("&Help")->addAction("About ISFLab", this, [this, brandLogo] {
         QDialog dialog(this);

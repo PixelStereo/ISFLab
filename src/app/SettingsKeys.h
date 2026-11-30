@@ -21,4 +21,5 @@ inline constexpr auto PreviewColorPicker = "preview/colorPicker";
 inline constexpr auto OutputName = "output/name";
 inline constexpr auto OutputV4l2Device = "output/v4l2Device";
 inline constexpr auto OutputOmtQuality = "output/omtQuality";
+inline constexpr auto EditorFontSize = "editor/fontSize";
 }

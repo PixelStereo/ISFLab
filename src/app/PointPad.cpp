@@ -21,12 +21,6 @@ void PointPad::paintEvent(QPaintEvent *) {
     painter.setPen(palette().color(QPalette::Mid));
     painter.setBrush(palette().color(QPalette::Base));
     painter.drawRoundedRect(area, 6, 6);
-    for (int i = 1; i < 4; ++i) {
-        const auto x = area.left() + area.width() * i / 4;
-        const auto y = area.top() + area.height() * i / 4;
-        painter.drawLine(QPointF(x, area.top() + 3), QPointF(x, area.bottom() - 3));
-        painter.drawLine(QPointF(area.left() + 3, y), QPointF(area.right() - 3, y));
-    }
     const QPointF handle(area.left() + area.width() * position.x(), area.bottom() - area.height() * position.y());
     painter.setPen(QPen(palette().color(QPalette::Base), 2));
     painter.setBrush(palette().color(QPalette::Highlight));
