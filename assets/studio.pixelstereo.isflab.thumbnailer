@@ -1,0 +1,4 @@
+[Thumbnailer Entry]
+TryExec=isflab-thumbnail
+Exec=isflab-thumbnail %i %o %s
+MimeType=text/x-isf;

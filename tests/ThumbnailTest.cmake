@@ -1,0 +1,22 @@
+# isflab-thumbnail (THUMBNAIL) on the examples (EXAMPLES), writing to OUTPUT: every ISF shader gets a PNG (a frame, or
+# a card where there is no OpenGL), a fragment shader without the ISF header gets none and exit status 2.
+file(MAKE_DIRECTORY "${OUTPUT}")
+foreach(shader ColorWave Invert Crossfade)
+    set(png "${OUTPUT}/${shader}.png")
+    file(REMOVE "${png}")
+    execute_process(COMMAND "${THUMBNAIL}" "${EXAMPLES}/${shader}.fs" "${png}" 128 RESULT_VARIABLE status
+        ERROR_VARIABLE errors)
+    if(NOT status EQUAL 0 OR NOT EXISTS "${png}")
+        message(FATAL_ERROR "No thumbnail for ${shader} (exit status ${status}): ${errors}")
+    endif()
+    file(READ "${png}" signature LIMIT 8 HEX)
+    if(NOT signature STREQUAL "89504e470d0a1a0a")
+        message(FATAL_ERROR "The thumbnail of ${shader} is not a PNG")
+    endif()
+endforeach()
+file(WRITE "${OUTPUT}/plain.fs" "void main() { gl_FragColor = vec4(1.0); }\n")
+file(REMOVE "${OUTPUT}/plain.png")
+execute_process(COMMAND "${THUMBNAIL}" "${OUTPUT}/plain.fs" "${OUTPUT}/plain.png" RESULT_VARIABLE status)
+if(NOT status EQUAL 2 OR EXISTS "${OUTPUT}/plain.png")
+    message(FATAL_ERROR "A fragment shader without ISF header must keep the file browser's icon (exit status ${status})")
+endif()

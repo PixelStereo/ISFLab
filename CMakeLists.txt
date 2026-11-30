@@ -49,6 +49,7 @@ add_library(ISFLabEngine STATIC
     src/engine/MaterialSource.h src/engine/MaterialSource.cpp
     src/engine/TestPatterns.h src/engine/TestPatterns.cpp
     src/engine/ShaderChecker.h src/engine/ShaderChecker.cpp
+    src/engine/ShaderThumbnail.h src/engine/ShaderThumbnail.cpp
 )
 target_include_directories(ISFLabEngine PUBLIC src/engine src/engine/input)
 target_link_libraries(ISFLabEngine PUBLIC ISFLabCore Qt6::Gui Qt6::OpenGL)
@@ -208,7 +209,10 @@ set(madmapper_resources
 set(demo_shaders examples/ColorWave.fs examples/Invert.fs examples/Crossfade.fs)
 if(APPLE)
     file(READ "${CMAKE_ROOT}/Modules/MacOSXBundleInfo.plist.in" macos_bundle_plist)
-    string(REPLACE "</dict>" "    <key>NSMicrophoneUsageDescription</key>\n    <string>ISFLab uses audio input for audio-reactive shader previews.</string>\n</dict>"
+    # The file types the Quick Look extensions preview: .fs is declared by macOS as a GLSL fragment shader (imported
+    # here for systems where it is not), .isf by ISFLab.
+    file(READ src/quicklook/ContentTypes.plist.fragment macos_content_types)
+    string(REPLACE "</dict>" "    <key>NSMicrophoneUsageDescription</key>\n    <string>ISFLab uses audio input for audio-reactive shader previews.</string>\n${macos_content_types}</dict>"
         macos_bundle_plist "${macos_bundle_plist}")
     file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/ISFLabInfo.plist.in"
         CONTENT "${macos_bundle_plist}" @ONLY)
@@ -229,11 +233,91 @@ else()
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
 endif()
 
+# isflab-thumbnail: the still of a shader that file browsers show (Quick Look, Explorer, freedesktop thumbnailers),
+# rendered in a process of its own. Qt GUI and OpenGL only. WIN32: Explorer starts it without a console window.
+include(GNUInstallDirs)
+qt_add_executable(isflab-thumbnail WIN32 src/thumbnail/main.cpp)
+target_link_libraries(isflab-thumbnail PRIVATE ISFLabEngine)
+if(MSVC)
+    target_compile_options(isflab-thumbnail PRIVATE /utf-8)
+endif()
+if(APPLE)
+    # Inside the Quick Look extensions (Contents/PlugIns/<extension>.appex/Contents/MacOS): the application's Qt
+    set_property(TARGET isflab-thumbnail APPEND PROPERTY BUILD_RPATH "@executable_path/../../../../Frameworks")
+else()
+    set_target_properties(isflab-thumbnail PROPERTIES INSTALL_RPATH "$ORIGIN/../${CMAKE_INSTALL_LIBDIR}")
+    install(TARGETS isflab-thumbnail RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+endif()
+
+# Explorer thumbnails (Windows): a COM thumbnail provider that runs isflab-thumbnail.exe from its folder. Its own C
+# runtime is linked in: Explorer loads it in a process that does not look next to it for one. ISFLab registers it for
+# the current user when it starts.
+if(WIN32)
+    add_library(isflab-thumbnail-provider SHARED src/windows/ThumbnailProvider.cpp src/windows/ThumbnailProvider.def)
+    set_target_properties(isflab-thumbnail-provider PROPERTIES AUTOMOC OFF PREFIX ""
+        MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    target_compile_definitions(isflab-thumbnail-provider PRIVATE UNICODE _UNICODE)
+    target_link_libraries(isflab-thumbnail-provider PRIVATE ole32 uuid shell32 advapi32 windowscodecs)
+    add_dependencies(ISFLab isflab-thumbnail-provider isflab-thumbnail)
+    install(FILES "$<TARGET_FILE:isflab-thumbnail-provider>" DESTINATION "${CMAKE_INSTALL_BINDIR}")
+endif()
+
+# Quick Look (macOS): Finder icons and the space-bar preview of ISF shaders. The extensions are embedded in
+# Contents/PlugIns and signed with the App Sandbox entitlement that macOS requires of every app extension. That sandbox
+# forbids starting a process, so they render in their own process, with the engine linked in and the application's Qt.
+option(ISFLAB_QUICKLOOK "Quick Look thumbnail and preview extensions (macOS)" ON)
+if(APPLE AND ISFLAB_QUICKLOOK)
+    function(isflab_quicklook_extension target suffix name point class attributes)
+        set(extension_name "${name}")
+        set(extension_point "${point}")
+        set(extension_class "${class}")
+        set(extension_attributes "${attributes}")
+        configure_file(src/quicklook/Extension.plist.in "${CMAKE_CURRENT_BINARY_DIR}/${target}.plist.in" @ONLY)
+        add_executable(${target} MACOSX_BUNDLE ${ARGN} src/quicklook/ShaderImage.h src/quicklook/ShaderImage.mm)
+        set_target_properties(${target} PROPERTIES BUNDLE_EXTENSION appex AUTOMOC OFF OBJCXX_STANDARD 17
+            MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_BINARY_DIR}/${target}.plist.in"
+            MACOSX_BUNDLE_GUI_IDENTIFIER "studio.pixelstereo.isflab.${suffix}"
+            MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
+            MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
+            MACOSX_BUNDLE_COPYRIGHT "Pixel Stereo")
+        # ISFLab.app/Contents/PlugIns/<extension>.appex/Contents/MacOS: the application's Qt
+        set_property(TARGET ${target} APPEND PROPERTY BUILD_RPATH "@executable_path/../../../../Frameworks")
+        target_compile_options(${target} PRIVATE -fobjc-arc)
+        target_link_options(${target} PRIVATE -e _NSExtensionMain)
+        target_link_libraries(${target} PRIVATE ISFLabEngine "-framework Foundation" "-framework QuickLookThumbnailing"
+            "-framework QuickLookUI" "-framework CoreGraphics" "-framework UniformTypeIdentifiers")
+        add_dependencies(ISFLab ${target})
+        # Embedded when the extension is built, which may happen without the application being linked again
+        set(appex "$<TARGET_BUNDLE_CONTENT_DIR:ISFLab>/PlugIns/${target}.appex")
+        add_custom_command(TARGET ${target} POST_BUILD
+            COMMAND "${CMAKE_COMMAND}" -E remove_directory "${appex}"
+            COMMAND "${CMAKE_COMMAND}" -E copy_directory "$<TARGET_BUNDLE_DIR:${target}>" "${appex}"
+            # The sandbox lets the extension list only its own bundle: Qt's platform plugin is found there.
+            COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:Qt6::QCocoaIntegrationPlugin>"
+                "${appex}/Contents/PlugIns/platforms/libqcocoa.dylib"
+            COMMAND codesign --force --sign - "${appex}/Contents/PlugIns/platforms/libqcocoa.dylib"
+            COMMAND codesign --force --sign - --entitlements
+                "${CMAKE_CURRENT_SOURCE_DIR}/src/quicklook/Extension.entitlements" "${appex}"
+            VERBATIM)
+    endfunction()
+    isflab_quicklook_extension(ISFLabThumbnail thumbnail "ISFLab Thumbnail" com.apple.quicklook.thumbnail
+        ISFLabThumbnailProvider "\n            <key>QLThumbnailMinimumDimension</key>\n            <integer>0</integer>"
+        src/quicklook/ThumbnailProvider.m)
+    isflab_quicklook_extension(ISFLabPreview preview "ISFLab Preview" com.apple.quicklook.preview
+        ISFLabPreviewProvider "\n            <key>QLIsDataBasedPreview</key>\n            <true/>"
+        src/quicklook/PreviewProvider.m)
+endif()
+
 include(GNUInstallDirs)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     install(FILES assets/studio.pixelstereo.isflab.desktop DESTINATION "${CMAKE_INSTALL_DATADIR}/applications")
     install(FILES assets/ISFLab-256.png DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/256x256/apps"
         RENAME studio.pixelstereo.isflab.png)
+    # File manager icons of ISF shaders (Nautilus, Nemo, Caja, Thunar through Tumbler): the MIME type, and the
+    # thumbnailer that runs isflab-thumbnail. The MIME database is updated by the package manager, or by
+    # update-mime-database for an install by hand.
+    install(FILES assets/studio.pixelstereo.isflab.xml DESTINATION "${CMAKE_INSTALL_DATADIR}/mime/packages")
+    install(FILES assets/studio.pixelstereo.isflab.thumbnailer DESTINATION "${CMAKE_INSTALL_DATADIR}/thumbnailers")
 endif()
 install(TARGETS ISFLab BUNDLE DESTINATION . RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 if(WIN32)
@@ -251,6 +335,10 @@ if(APPLE OR WIN32 OR (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND Qt6_VERSION VERSION
     endif()
     qt_generate_deploy_app_script(TARGET ISFLab OUTPUT_SCRIPT deploy_script NO_UNSUPPORTED_PLATFORM_ERROR ${deploy_options})
     install(SCRIPT "${deploy_script}")
+    if(APPLE AND ISFLAB_QUICKLOOK)
+        install(CODE "set(BUNDLE \"\${CMAKE_INSTALL_PREFIX}/${ISFLAB_APP_NAME}.app\")
+            include(\"${CMAKE_CURRENT_SOURCE_DIR}/cmake/QuickLookDeploy.cmake\")")
+    endif()
 endif()
 
 include(CTest)
@@ -265,6 +353,10 @@ if(BUILD_TESTING)
     add_executable(ISFLabEngineTest tests/EngineTest.cpp)
     target_link_libraries(ISFLabEngineTest PRIVATE ISFLabEngine)
     add_test(NAME engine COMMAND ISFLabEngineTest)
+    add_test(NAME thumbnail COMMAND "${CMAKE_COMMAND}" "-DTHUMBNAIL=$<TARGET_FILE:isflab-thumbnail>"
+        "-DEXAMPLES=${CMAKE_CURRENT_SOURCE_DIR}/examples" "-DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/thumbnails"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/ThumbnailTest.cmake")
+    set_tests_properties(thumbnail PROPERTIES TIMEOUT 90)
     add_executable(ISFLabOutputTest tests/OutputTest.cpp)
     target_link_libraries(ISFLabOutputTest PRIVATE ISFLabEngine)
     add_test(NAME output COMMAND ISFLabOutputTest)

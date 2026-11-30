@@ -45,6 +45,15 @@ void ShaderEngine::reportError(const QString &message) { emit status(message, fa
 ShaderEngine::ShaderEngine() { clock.start(); materialClock.start(); }
 ShaderEngine::~ShaderEngine() = default;
 
+void ShaderEngine::configureDefaultFormat() {
+#ifdef Q_OS_MACOS
+    auto format = QSurfaceFormat::defaultFormat();
+    format.setVersion(3, 2);
+    format.setProfile(QSurfaceFormat::CoreProfile);
+    QSurfaceFormat::setDefaultFormat(format);
+#endif
+}
+
 void ShaderEngine::release() {
     shaderInputs.clear();
     liveInput.reset();

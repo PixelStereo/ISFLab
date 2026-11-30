@@ -14,6 +14,8 @@ struct ShaderEntry {
     static ShaderEntry fromSource(const QString &path, const QByteArray &source);
     static std::optional<ShaderEntry> read(const QString &path);
     void setSource(const QByteArray &bytes);
+    // The header the preview renders with: a MadMapper Material's header is derived from its source.
+    std::optional<QJsonObject> previewHeader() const;
     ISFType type() const { return kind; }
 
 private:

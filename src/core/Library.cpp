@@ -142,6 +142,10 @@ void ShaderEntry::setSource(const QByteArray &bytes) {
     else kind = ISFType::Unknown;
 }
 
+std::optional<QJsonObject> ShaderEntry::previewHeader() const {
+    return madMapper ? ISFScanner::materialHeader(source) : header;
+}
+
 QStringList shaderFiles(const QString &folder, bool skipOrganized) {
     QStringList paths;
     collect(QDir(folder), paths, skipOrganized);

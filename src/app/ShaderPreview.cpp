@@ -62,14 +62,7 @@ std::shared_ptr<ShaderEngine::AudioFrame> makeAudioFrame(QList<QList<float>> wav
 }
 }
 
-void ShaderPreview::configureDefaultFormat() {
-#ifdef Q_OS_MACOS
-    auto format = QSurfaceFormat::defaultFormat();
-    format.setVersion(3, 2);
-    format.setProfile(QSurfaceFormat::CoreProfile);
-    QSurfaceFormat::setDefaultFormat(format);
-#endif
-}
+void ShaderPreview::configureDefaultFormat() { ShaderEngine::configureDefaultFormat(); }
 
 ShaderPreview::ShaderPreview(QWidget *parent) : QOpenGLWidget(parent) {
     connect(&engine, &ShaderEngine::status, this, &ShaderPreview::status);

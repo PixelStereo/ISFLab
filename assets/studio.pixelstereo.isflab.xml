@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- ISF shaders for the freedesktop shared MIME database: .isf, and .fs files that start with the ISF JSON header.
+     The thumbnailer (studio.pixelstereo.isflab.thumbnailer) draws their icons in file managers. -->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="text/x-isf">
+    <comment>ISF shader</comment>
+    <sub-class-of type="text/x-csrc"/>
+    <generic-icon name="text-x-script"/>
+    <glob pattern="*.isf"/>
+    <glob pattern="*.fs" weight="40"/>
+    <magic priority="60">
+      <match type="string" value="/*" offset="0">
+        <match type="string" value="{" offset="2:8"/>
+      </match>
+    </magic>
+  </mime-type>
+</mime-info>

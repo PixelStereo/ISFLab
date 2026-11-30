@@ -46,7 +46,7 @@ int runShaderCheckWorker(int argc, char **argv) {
         QString error;
         if (!entry) error = "The file could not be read.";
         else {
-            const auto header = entry->madMapper ? ISFScanner::materialHeader(entry->source) : entry->header;
+            const auto header = entry->previewHeader();
             error = header ? checker.check(entry->source, *header, entry->path) : QString("Invalid shader header.");
         }
         emitLine(error.isEmpty() ? "OK " + number : "ERR " + number + " " + QUrl::toPercentEncoding(error));
