@@ -29,6 +29,7 @@
 #include <QVBoxLayout>
 #include <QWidgetAction>
 #include <algorithm>
+#include <pxs/Theme.h>
 #ifdef Q_OS_MACOS
 #include <QProcess>
 #endif
@@ -78,6 +79,7 @@ MediaBin::MediaBin(QWidget *parent) : QWidget(parent) {
         tab->setCheckable(true);
         tab->setChecked(true);
         tab->setToolTip(info.toolTip);
+        pxs::setButtonColor(tab, info.color);
         typeTabs.insert(info.type, tab);
         (info.primary ? typeLayout : otherTypes)->addWidget(tab, 1);
         connect(tab, &QPushButton::toggled, this, &MediaBin::applyFilter);

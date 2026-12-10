@@ -1,6 +1,8 @@
 // The Media Bin's filters: what the list shows for each state of the type tabs, the categories, the name filter and the
 // flat mode, and that the filter state and the list never disagree. Runs offscreen.
 #include "MediaBin.h"
+#include "AppStyle.h"
+#include "ShaderTypes.h"
 #include <QApplication>
 #include <QCheckBox>
 #include <QDir>
@@ -15,6 +17,7 @@
 #include <QTreeWidgetItemIterator>
 #include <algorithm>
 #include <cstdio>
+#include <pxs/Theme.h>
 
 namespace {
 int failures = 0;
@@ -313,6 +316,35 @@ int main(int argc, char **argv) {
         check(tagBin.tags().isEmpty() && tagBin.shownTag().isEmpty(), "a tag with no shader is gone, and so is its filter");
         tagBin.showTag("Nothing");
         check(tagBin.shownTag().isEmpty(), "showing a tag that does not exist shows everything");
+    }
+    // A type tab that is on has its type's colour on its contour; "All" and a tab that is off keep the shared one
+    {
+        AppStyle::apply(app); // last: it changes the look of the whole application
+        MediaBin styled;
+        styled.resize(400, 700);
+        styled.show();
+        QApplication::processEvents();
+        const auto edges = [&](const char *name, const QColor &colour) {
+            auto *tab = styled.findChild<QPushButton *>(name);
+            const QImage image = tab->grab().toImage();
+            return image.pixelColor(0, image.height() / 2) == colour && image.pixelColor(image.width() / 2, image.height() - 1) == colour;
+        };
+        for (const auto &info : shaderTypes()) {
+            auto *tab = styled.findChild<QPushButton *>(info.objectName);
+            check(edges(qPrintable(info.objectName), info.color), "a type tab that is on is outlined in its colour");
+            tab->setChecked(false);
+            check(!edges(qPrintable(info.objectName), info.color), "a type tab that is off has the shared contour");
+            // Just clicked off, so focused: a shade of its colour, never the accent
+            styled.activateWindow();
+            tab->setFocus();
+            QApplication::processEvents();
+            const QImage focused = tab->grab().toImage();
+            const QColor side = focused.pixelColor(0, focused.height() / 2);
+            check(tab->hasFocus() && side != QColor(pxs::graphite().link) && side != info.color
+                      && qAbs(side.hue() - info.color.hue()) < 45, "a type tab that is off and focused has a shade of its colour");
+            tab->setChecked(true);
+            check(!edges("allTypes", info.color), "All keeps its own contour");
+        }
     }
     if (failures == 0) std::printf("ALL OK\n");
     return failures ? 1 : 0;
