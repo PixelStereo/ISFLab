@@ -47,6 +47,11 @@ QIcon icon(Icon kind, const QColor &color) {
 }
 
 void apply(QApplication &app) {
+    // The label of each type tab, in the type's colour; MediaBin gives the same colour to its mark and contour
+    QString typeTabRules;
+    for (const auto &info : shaderTypes())
+        typeTabRules += QStringLiteral("QPushButton#%1 { color:%2; }\nQPushButton#%1:checked { background:@midlight; }\n")
+                            .arg(info.objectName, info.color.name());
     // The graphite look shared by every Pixel Stereo application (palette, rounded sections, toggles); what follows is
     // this application's own structure, written with the same colour tokens
     pxs::apply(app, pxs::graphite(), QStringLiteral(R"(
@@ -75,18 +80,6 @@ QToolButton#filterChip:checked { color:@text; background:@light; border-color:@b
 QPushButton[filterTab="true"] { padding:4px 5px; font-weight:600; background:@button; border-bottom:2px solid @border; }
 QPushButton[filterTab="true"]:checked { background:@light; border-color:@border; }
 QPushButton#allTypes:checked { background:@fill; color:@border; border-color:@link; }
-QPushButton#generatorType { color:#84cfab; }
-QPushButton#effectType { color:#94bdf4; }
-QPushButton#transitionType { color:#caadeb; }
-QPushButton#madMapperType { color:@link; }
-QPushButton#madMapperType:checked { background:@midlight; border-bottom-color:@link; }
-QPushButton#nonIsfType { color:#e6bd8d; }
-QPushButton#nonIsfType:checked { background:@midlight; border-bottom-color:#e6bd8d; }
-QPushButton#errorType { color:#e5a19b; }
-QPushButton#errorType:checked { background:@midlight; border-bottom-color:#e5a19b; }
-QPushButton#generatorType:checked { background:@midlight; border-bottom-color:#84cfab; }
-QPushButton#effectType:checked { background:@midlight; border-bottom-color:#94bdf4; }
-QPushButton#transitionType:checked { background:@midlight; border-bottom-color:#caadeb; }
 QLineEdit, QPlainTextEdit, QComboBox {
     background:@base; color:@text; border:1px solid @midlight; border-radius:5px;
 }
@@ -100,7 +93,7 @@ QDockWidget::title { background:@button; padding:6px 10px; }
 QMenu { background:@button; color:@text; border:1px solid @border; }
 QMenu::item { padding:5px 20px; }
 QMenu::item:selected { background:@light; }
-)"));
+)") + typeTabRules);
 }
 
 namespace {
