@@ -1,72 +1,46 @@
-#define GL_SILENCE_DEPRECATION
-#import <OpenGL/OpenGL.h>
-#import <OpenGL/gl.h>
-#import <Syphon/SyphonOpenGLClient.h>
-#import <Syphon/SyphonOpenGLImage.h>
-#import <Syphon/SyphonServerDirectory.h>
+// Syphon input (macOS), through pxs-av's Metal client: the sender's texture is copied into memory.
 #include "LiveInput.h"
-#include <QOpenGLContext>
-#include <QOpenGLFunctions>
+#include <pxs/av/syphon.h>
+#import <Metal/Metal.h>
 
 namespace {
-NSArray<NSDictionary *> *servers() {
-    return [[SyphonServerDirectory sharedDirectory] servers];
-}
-
 class SyphonInput final : public LiveInput {
 public:
     explicit SyphonInput(QString sender) : sender(std::move(sender)) {}
-    ~SyphonInput() override { [client stop]; }
 
     QList<LiveSender> senders() override {
         QList<LiveSender> result;
-        @autoreleasepool {
-            for (NSDictionary *info in servers()) {
-                NSString *uuid = info[SyphonServerDescriptionUUIDKey];
-                if (!uuid) continue;
-                const auto app = QString::fromNSString(info[SyphonServerDescriptionAppNameKey] ?: @"");
-                const auto name = QString::fromNSString(info[SyphonServerDescriptionNameKey] ?: @"");
-                result << LiveSender{QString::fromNSString(uuid), app.isEmpty() ? name :
-                    (name.isEmpty() ? app : app + " — " + name)};
-            }
-        }
+        for (const auto &source : pxs::av::syphon::servers())
+            result << LiveSender{QString::fromStdString(source.id), QString::fromStdString(source.name)};
         return result;
     }
 
-    QImage frame(unsigned int) override {
+    QImage frame() override {
+        if (sender.isEmpty()) return {};
         @autoreleasepool {
-            auto current = CGLGetCurrentContext();
-            if (!current) return {};
-            if (!client || ![client isValid] || current != context) {
-                [client stop];
-                client = nil;
-                context = current;
-                for (NSDictionary *info in servers()) {
-                    if (QString::fromNSString(info[SyphonServerDescriptionUUIDKey] ?: @"") != sender) continue;
-                    client = [[SyphonOpenGLClient alloc] initWithServerDescription:info
-                              context:current options:nil newFrameHandler:nil];
-                    break;
-                }
+            if (!client) {
+                device = MTLCreateSystemDefaultDevice();
+                queue = [device newCommandQueue];
+                client = pxs::av::syphon::createClient((__bridge void *)device, sender.toStdString());
+                if (!client) return {};
             }
-            if (![client hasNewFrame]) return {};
-            SyphonOpenGLImage *image = [client newFrameImage];
-            const NSSize size = image.textureSize;
-            if (!image || size.width < 1 || size.height < 1 || size.width > 8192 || size.height > 8192) return {};
-            QImage pixels(int(size.width), int(size.height), QImage::Format_RGBA8888);
-            if (pixels.isNull()) return {};
-            auto *gl = QOpenGLContext::currentContext()->functions();
-            GLint previous = 0;
-            GLuint framebuffer = 0;
-            gl->glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previous);
-            gl->glGenFramebuffers(1, &framebuffer);
-            gl->glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
-            gl->glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_RECTANGLE_ARB, image.textureName, 0);
-            const bool complete = gl->glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
-            if (complete)
-                gl->glReadPixels(0, 0, pixels.width(), pixels.height(), GL_RGBA, GL_UNSIGNED_BYTE, pixels.bits());
-            gl->glBindFramebuffer(GL_FRAMEBUFFER, GLuint(previous));
-            gl->glDeleteFramebuffers(1, &framebuffer);
-            if (!complete) return {};
+            int width = 0, height = 0;
+            id<MTLTexture> image = (__bridge id<MTLTexture>)client->frame(&width, &height);
+            if (!image || width < 1 || height < 1 || width > 8192 || height > 8192) return {};
+            const NSUInteger stride = NSUInteger(width) * 4, bytes = stride * NSUInteger(height);
+            if (!buffer || buffer.length != bytes) buffer = [device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
+            id<MTLCommandBuffer> commands = [queue commandBuffer];
+            id<MTLBlitCommandEncoder> blit = [commands blitCommandEncoder];
+            [blit copyFromTexture:image sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+                       sourceSize:MTLSizeMake(width, height, 1) toBuffer:buffer destinationOffset:0
+           destinationBytesPerRow:stride destinationBytesPerImage:bytes];
+            [blit endEncoding];
+            [commands commit];
+            [commands waitUntilCompleted];
+            const bool rgba = image.pixelFormat == MTLPixelFormatRGBA8Unorm;
+            const QImage pixels(static_cast<const uchar *>(buffer.contents), width, height, qsizetype(stride),
+                                rgba ? QImage::Format_RGBA8888 : QImage::Format_ARGB32);
+            // Syphon's first row is the bottom of the picture
 #if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
             return pixels.flipped(Qt::Vertical);
 #else
@@ -76,11 +50,13 @@ public:
     }
 private:
     QString sender;
-    SyphonOpenGLClient *client = nil;
-    CGLContextObj context = nullptr;
+    id<MTLDevice> device = nil;
+    id<MTLCommandQueue> queue = nil;
+    id<MTLBuffer> buffer = nil;
+    std::unique_ptr<pxs::av::syphon::Client> client;
 };
 }
 
-std::unique_ptr<LiveInput> createLiveInput(const QString &sender, QSize) {
+std::unique_ptr<LiveInput> createShareInput(const QString &sender, QSize) {
     return std::make_unique<SyphonInput>(sender);
 }

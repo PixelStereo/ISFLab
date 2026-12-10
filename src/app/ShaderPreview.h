@@ -1,16 +1,15 @@
 #pragma once
 #include "ShaderEngine.h"
-#include <QOpenGLWidget>
+#include <QRhiWidget>
 
 class QAudioSource;
 class QAudioDecoder;
 class QTimer;
 #include <QElapsedTimer>
 
-class ShaderPreview : public QOpenGLWidget {
+class ShaderPreview : public QRhiWidget {
     Q_OBJECT
 public:
-    static void configureDefaultFormat();
     explicit ShaderPreview(QWidget *parent = nullptr);
     ~ShaderPreview() override;
     void load(const QByteArray &source, const QJsonObject &header, const QString &path);
@@ -34,7 +33,7 @@ public:
     void setOutputEnabled(OutputKind kind, bool enabled);
     bool outputEnabled(OutputKind kind) { return engine.outputs().isEnabled(kind); }
     void setOutputSettings(const OutputSettings &settings);
-    OutputManager &engineOutputs() { return engine.outputs(); } // for tests: needs the context current
+    OutputManager &engineOutputs() { return engine.outputs(); } // for tests
 signals:
     void outputStateChanged(OutputKind kind, const OutputManager::State &state);
     void audioStatusChanged(const QString &message);
@@ -49,16 +48,15 @@ signals:
 protected:
     void mousePressEvent(QMouseEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
-    void initializeGL() override;
-    void paintGL() override;
+    void initialize(QRhiCommandBuffer *cb) override;
+    void render(QRhiCommandBuffer *cb) override;
+    void releaseResources() override;
 private:
     void syncAudio();
     void startFileAudio();
     void stopFileAudio();
     void setAudioStatus(const QString &message);
     void reportPointer(const QPointF &position);
-    void releaseEngine();
-    template <typename Change> void changeEngine(Change &&change);
     QSize viewportSize() const;
     ShaderEngine engine;
     std::unique_ptr<QAudioSource> audioSource;
@@ -72,5 +70,5 @@ private:
     QTimer *fileTimer = nullptr;
     bool microphoneRequestPending = false;
     QSize reportedRenderSize;
-    QMetaObject::Connection contextCleanup;
+    QRhi *engineRhi = nullptr; // the one the engine's resources belong to
 };

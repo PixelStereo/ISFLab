@@ -8,18 +8,13 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
-#include <QOpenGLShaderProgram>
-#include <QOpenGLFramebufferObject>
-#include <QOpenGLTexture>
 #include <QPainter>
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <functional>
 #include <limits>
 #include <QRegularExpression>
-#include <QOpenGLContext>
-#include <QOpenGLExtraFunctions>
-#include <QOpenGLPaintDevice>
 #include <QVector3D>
 
 static void initializeMaterialResources() {
@@ -29,7 +24,6 @@ static void initializeMaterialResources() {
 
 struct ShaderEngine::ShaderInput {
     ShaderEngine engine;
-    std::unique_ptr<QOpenGLFramebufferObject> output;
     QString status;
     bool initialized = false;
     bool usable = false;
@@ -39,35 +33,105 @@ struct ShaderEngine::ShaderInput {
     }
 };
 
+// The compiled shaders and where their uniform block holds each value.
+struct ShaderEngine::Program {
+    QShader vertex, fragment;
+    QHash<QString, int> offsets;
+    QStringList samplers; // in binding order: binding 1, 2…
+    int blockSize = 0;
+};
+
+namespace {
+const QColor background = QColor::fromRgbF(0.08f, 0.09f, 0.11f);
+const QSize shaderInputSize(640, 360);
+
+QImage glImage(const QImage &image) { // bottom row first, as textures hold their pictures
+#if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
+    return image.convertToFormat(QImage::Format_RGBA8888).flipped(Qt::Vertical);
+#else
+    return image.convertToFormat(QImage::Format_RGBA8888).mirrored();
+#endif
+}
+
+std::unique_ptr<QRhiTexture> newTexture(QRhi *rhi, QRhiTexture::Format format, const QSize &size) {
+    std::unique_ptr<QRhiTexture> texture(rhi->newTexture(format, size));
+    if (!texture->create()) return nullptr;
+    return texture;
+}
+
+// The varyings a body declares (varying, in or out at the start of a line) at explicit locations, which SPIR-V
+// requires: the same name, the same location in both stages. Location 0 is isf_FragNormCoord's.
+QString locateVaryings(const QString &body, bool vertex, QHash<QString, int> &locations, int &next) {
+    static const QRegularExpression declaration(QStringLiteral(
+        R"(^([ \t]*)((?:(?:flat|smooth|noperspective|centroid)[ \t]+)*)(varying|in|out)[ \t]+((?:(?:flat|smooth|noperspective|centroid|highp|mediump|lowp)[ \t]+)*)(\w+)[ \t]+(\w+(?:\s*\[[^\]]*\])?(?:\s*,\s*\w+(?:\s*\[[^\]]*\])?)*)\s*;)"),
+        QRegularExpression::MultilineOption);
+    static const QRegularExpression declarator(QStringLiteral(R"((\w+)(?:\s*\[\s*(\d*)[^\]]*\])?)"));
+    QString result;
+    qsizetype last = 0;
+    for (auto it = declaration.globalMatch(body); it.hasNext();) {
+        const auto match = it.next();
+        const auto qualifier = match.captured(3);
+        if ((vertex && qualifier == "in") || (!vertex && qualifier == "out")) continue; // an attribute, an output
+        const auto type = match.captured(5);
+        const int columns = type.startsWith("mat") && type.size() > 3 ? type.at(3).digitValue() : 1;
+        QString lines;
+        for (auto names = declarator.globalMatch(match.captured(6)); names.hasNext();) {
+            const auto one = names.next();
+            const auto name = one.captured(1);
+            if (!locations.contains(name)) {
+                locations.insert(name, next);
+                next += qMax(1, columns) * qMax(1, one.captured(2).toInt());
+            }
+            lines += QStringLiteral("layout(location = %1) %3%2 %4 %5; ").arg(locations.value(name))
+                         .arg(vertex ? "out" : "in", match.captured(2) + match.captured(4), type, one.captured(0));
+        }
+        result += body.mid(last, match.capturedStart() - last) + match.captured(1) + lines;
+        // the line numbers of the compiler's messages stay those of the file
+        result += QString(match.captured(0).count('\n'), '\n');
+        last = match.capturedEnd();
+    }
+    return result + body.mid(last);
+}
+
+// Names that are free in OpenGL's GLSL but reserved by Vulkan's GLSL or by Metal, and built-ins a shader defines
+// again (float round(float x)), which Vulkan's compiler refuses.
+QString renames(const QString &body) {
+    QString result;
+    for (const char *name : {"signed", "sample", "sampler", "buffer", "shared", "precise", "patch"})
+        result += QStringLiteral("#define %1 isf_%1\n").arg(QLatin1String(name));
+    static const QRegularExpression redefined(QStringLiteral(
+        R"(\b(?:float|vec[234]|int)\s+(round|trunc|roundEven|fract|sign|mod|mix|clamp|step|smoothstep|saturate)\s*\()"));
+    QStringList names;
+    for (auto it = redefined.globalMatch(body); it.hasNext();) {
+        const auto name = it.next().captured(1);
+        if (!names.contains(name)) names << name;
+    }
+    for (const auto &name : names) result += QStringLiteral("#define %1 isf_%1\n").arg(name);
+    return result;
+}
+}
+
 void ShaderEngine::reportCompiled() { emit status(QStringLiteral("Preview compiled"), true); }
 void ShaderEngine::reportError(const QString &message) { emit status(message, false); }
 
 ShaderEngine::ShaderEngine() { clock.start(); materialClock.start(); }
 ShaderEngine::~ShaderEngine() = default;
 
-void ShaderEngine::configureDefaultFormat() {
-#ifdef Q_OS_MACOS
-    auto format = QSurfaceFormat::defaultFormat();
-    format.setVersion(3, 2);
-    format.setProfile(QSurfaceFormat::CoreProfile);
-    QSurfaceFormat::setDefaultFormat(format);
-#endif
-}
-
 void ShaderEngine::release() {
+    outputManager.release(); // waits for the read-backs in flight, which use the picture
     shaderInputs.clear();
     liveInput.reset();
     textures.clear();
     renderPasses.clear();
-    fixedOutput.reset();
-    outputManager.release();
+    screenBlit.release();
+    inputBlit.release();
+    unfiltered.reset();
+    output.reset();
     program.reset();
-    if (vao) {
-        QOpenGLContext::currentContext()->extraFunctions()->glDeleteVertexArrays(1, &vao);
-        vao = 0;
-    }
-    glDeleteBuffers(1, &vbo);
-    vbo = 0;
+    vertices.reset();
+    clampSampler.reset();
+    repeatSampler.reset();
+    rhi = nullptr;
 }
 
 void ShaderEngine::load(const QByteArray &code, const QJsonObject &metadata, const QString &file) {
@@ -228,23 +292,16 @@ void ShaderEngine::setAudioFrame(std::shared_ptr<const AudioFrame> frame) {
     audioFrame = std::move(frame);
 }
 
-void ShaderEngine::renderShaderInputs(GLuint framebuffer, const QSize &viewportSize) {
-    const QSize dimensions(640, 360);
+void ShaderEngine::renderShaderInputs(QRhiCommandBuffer *cb) {
     for (auto &[name, input] : shaderInputs) {
         if (!input->initialized) {
-            input->engine.initialize();
+            input->engine.initialize(rhi);
             input->initialized = true;
-            input->output = std::make_unique<QOpenGLFramebufferObject>(dimensions);
-            if (!input->output->isValid()) {
-                emit shaderInputError(name, "Could not allocate the source shader preview.");
-                continue;
-            }
         }
-        if (!input->output->isValid()) continue;
         if (input->engine.isPlaying() != playing) input->engine.setPlaying(playing);
         input->engine.setAudioFrame(audioFrame);
-        input->engine.render(input->output->handle(), dimensions);
-        const bool usable = input->engine.program && input->engine.bufferError.isEmpty();
+        input->engine.render(cb, shaderInputSize);
+        const bool usable = input->engine.program && input->engine.picture() && input->engine.bufferError.isEmpty();
         if (!usable && !input->status.isEmpty())
             emit shaderInputError(name, std::exchange(input->status, QString{}));
         if (usable != input->usable && fxInput && name == "inputImage") {
@@ -254,8 +311,6 @@ void ShaderEngine::renderShaderInputs(GLuint framebuffer, const QSize &viewportS
         }
         input->usable = usable;
     }
-    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
-    glViewport(0, 0, viewportSize.width(), viewportSize.height());
 }
 
 void ShaderEngine::setImage(const QString &name, const QImage &image) {
@@ -269,17 +324,7 @@ void ShaderEngine::setImage(const QString &name, const QImage &image) {
     imagesDirty = true;
 }
 
-namespace {
-QImage glImage(const QImage &image) {
-#if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
-    return image.convertToFormat(QImage::Format_RGBA8888).flipped(Qt::Vertical);
-#else
-    return image.convertToFormat(QImage::Format_RGBA8888).mirrored();
-#endif
-}
-}
-
-void ShaderEngine::updateVideoInput(GLuint framebuffer) {
+void ShaderEngine::updateVideoInput(QRhiResourceUpdateBatch *updates) {
     const auto shader = shaderInputs.find("inputImage");
     if (shader != shaderInputs.end() && shader->second->usable) return;
     const bool refresh = !videoClock.isValid();
@@ -288,7 +333,7 @@ void ShaderEngine::updateVideoInput(GLuint framebuffer) {
     QImage pixels;
     QString status;
     if (liveInput) {
-        pixels = liveInput->frame(framebuffer);
+        pixels = liveInput->frame();
         if (!pixels.isNull()) lastVideo = pixels;
         const auto error = liveInput->error();
         if (!error.isEmpty()) {
@@ -315,40 +360,33 @@ void ShaderEngine::updateVideoInput(GLuint framebuffer) {
     videoFrame = pixels;
     if (!filterEnabled) return;
     pixels = glImage(pixels);
-    for (auto &[name, texture] : textures) {
-        if (name != "inputImage") continue;
-        if (texture->width() != pixels.width() || texture->height() != pixels.height()) {
-            texture = std::make_unique<QOpenGLTexture>(pixels, QOpenGLTexture::DontGenerateMipMaps);
-            texture->setMinMagFilters(QOpenGLTexture::Linear, QOpenGLTexture::Linear);
-            texture->setWrapMode(QOpenGLTexture::ClampToEdge);
-        } else {
-            texture->setData(QOpenGLTexture::RGBA, QOpenGLTexture::UInt8, pixels.constBits());
+    for (auto &entry : textures) {
+        if (entry.name != "inputImage") continue;
+        if (!entry.texture || entry.texture->pixelSize() != pixels.size()) {
+            if (entry.texture) entry.texture.release()->deleteLater(); // the batch may still upload to it
+            entry.texture = newTexture(rhi, QRhiTexture::RGBA8, pixels.size());
         }
+        if (entry.texture) updates->uploadTexture(entry.texture.get(), pixels);
         break;
     }
 }
 
-int ShaderEngine::uniform(const QByteArray &name) {
-    auto location = uniformLocations.find(name);
-    if (location == uniformLocations.end()) location = uniformLocations.insert(name, program->uniformLocation(name));
-    return location.value();
-}
-
-void ShaderEngine::initialize() {
-    initializeOpenGLFunctions();
-    const GLfloat vertices[] = {-1,-1, 3,-1, -1,3};
-    if (QOpenGLContext::currentContext()->format().profile() == QSurfaceFormat::CoreProfile)
-        QOpenGLContext::currentContext()->extraFunctions()->glGenVertexArrays(1, &vao);
-    glGenBuffers(1, &vbo);
-    glBindBuffer(GL_ARRAY_BUFFER, vbo);
-    glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_STATIC_DRAW);
+void ShaderEngine::initialize(QRhi *device) {
+    rhi = device;
+    vertices.reset(rhi->newBuffer(QRhiBuffer::Immutable, QRhiBuffer::VertexBuffer, 6 * sizeof(float)));
+    clampSampler.reset(rhi->newSampler(QRhiSampler::Linear, QRhiSampler::Linear, QRhiSampler::None,
+                                       QRhiSampler::ClampToEdge, QRhiSampler::ClampToEdge));
+    repeatSampler.reset(rhi->newSampler(QRhiSampler::Linear, QRhiSampler::Linear, QRhiSampler::None,
+                                        QRhiSampler::Repeat, QRhiSampler::Repeat));
+    if (!vertices->create() || !clampSampler->create() || !repeatSampler->create())
+        qWarning("ISFLab: could not create the renderer's resources.");
+    verticesUploaded = false;
     dirty = imagesDirty = true;
     fixedOutputError = false;
-    outputTargetFailed = false;
     videoClock.invalidate();
 }
 
-void ShaderEngine::compile() {
+void ShaderEngine::compile(QRhiResourceUpdateBatch *) {
     dirty = false;
     program.reset();
     bufferError.clear();
@@ -362,36 +400,41 @@ void ShaderEngine::compile() {
     static const bool resourcesReady = [] { initializeMaterialResources(); return true; }();
     Q_UNUSED(resourcesReady);
     generators.clear();
-    uniformLocations.clear();
     auto passes = header.value("PASSES").toArray();
     if (passes.isEmpty()) passes.append(QJsonObject{});
     if (passes.size() > 16) {
         reportError("Preview supports up to 16 passes.");
         return;
     }
-    const auto *context = QOpenGLContext::currentContext();
-    const auto format = context->format();
-    const bool modern = !context->isOpenGLES() &&
-        (format.profile() == QSurfaceFormat::CoreProfile ||
-         (material && format.version() >= qMakePair(3, 2)));
-    const QByteArray version = modern ? "#version 150\n" :
-        context->isOpenGLES() ? "#version 100\nprecision highp float;\n" : "#version 120\n";
     QByteArray frag = R"(
-uniform vec2 RENDERSIZE;
-uniform float TIME, TIMEDELTA;
-uniform vec4 DATE;
-uniform int FRAMEINDEX, PASSINDEX;
-varying vec2 isf_FragNormCoord;
-#define vv_FragNormCoord isf_FragNormCoord
 #define IMG_NORM_PIXEL(img, p) texture2D(img, p)
 #define IMG_NORM_THIS_PIXEL(img) texture2D(img, isf_FragNormCoord)
 #define IMG_THIS_NORM_PIXEL(img) texture2D(img, isf_FragNormCoord)
+#define vv_FragNormCoord isf_FragNormCoord
 )";
-    if (material) {
-        frag += "uniform float CLOCK_TIME;\n";
-        if (modern) frag += "#define IMG_NORM_PIXEL_LOD(img, uv, lod) textureLod(img, uv, lod)\n"
-                            "#define IMG_TEXEL_FETCH(img, uv, lod) texelFetch(img, uv, int(lod))\n";
-    }
+    if (material)
+        frag += "#define IMG_NORM_PIXEL_LOD(img, uv, lod) textureLod(img, uv, lod)\n"
+                "#define IMG_TEXEL_FETCH(img, uv, lod) texelFetch(img, uv, int(lod))\n";
+    // The uniforms, in one std140 block, and each image at a binding of its own
+    auto candidate = std::make_unique<Program>();
+    QByteArray block = "layout(std140, binding = 0) uniform IsfUniforms {\n";
+    QByteArray samplers;
+    const auto member = [&](const QByteArray &type, const QString &name) {
+        const int size = type == "vec4" ? 16 : type == "vec3" ? 12 : type == "vec2" ? 8 : 4;
+        const int align = size == 12 ? 16 : size;
+        const int offset = (candidate->blockSize + align - 1) / align * align;
+        candidate->offsets.insert(name, offset);
+        candidate->blockSize = offset + size;
+        block += "    " + type + " " + name.toUtf8() + ";\n";
+    };
+    member("vec2", "RENDERSIZE");
+    member("float", "TIME");
+    member("float", "TIMEDELTA");
+    member("vec4", "DATE");
+    member("int", "FRAMEINDEX");
+    member("int", "PASSINDEX");
+    member("float", "isf_ndcFlip");
+    if (material) member("float", "CLOCK_TIME");
     const QHash<QString, QString> glTypes = {
         {"float","float"}, {"bool","bool"}, {"event","bool"}, {"long","int"},
         {"point2D","vec2"}, {"floatRange","vec2"}, {"point3D","vec3"}, {"color","vec4"}, {"image","sampler2D"}, {"audio","sampler2D"}, {"audioFFT","sampler2D"}
@@ -400,8 +443,14 @@ varying vec2 isf_FragNormCoord;
     const auto add = [&](const QString &name, const QString &type) {
         if (!identifier.match(name).hasMatch() || !glTypes.contains(type) || types.contains(name)) return;
         types[name] = glTypes.value(type);
-        frag += "uniform " + types.value(name).toUtf8() + " " + name.toUtf8() + ";\n";
-        if (types.value(name) == "sampler2D") frag += "uniform vec2 _isflab_size_" + name.toUtf8() + ";\n";
+        if (types.value(name) != "sampler2D") {
+            member(types.value(name).toUtf8(), name);
+            return;
+        }
+        candidate->samplers << name;
+        samplers += "layout(binding = " + QByteArray::number(candidate->samplers.size()) + ") uniform sampler2D " +
+                    name.toUtf8() + ";\n";
+        member("vec2", "_isflab_size_" + name);
     };
     for (const auto &entry : header.value("INPUTS").toArray()) {
         const auto obj = entry.toObject();
@@ -478,9 +527,17 @@ varying vec2 isf_FragNormCoord;
             reportError("Preview requires unique pass targets and a final output pass.");
             return;
         }
-        renderPasses.push_back({target, flag("PERSISTENT"), flag("FLOAT"),
-                                pass.value("WIDTH"), pass.value("HEIGHT"), {}, {}});
+        auto &added = renderPasses.emplace_back();
+        added.target = target;
+        added.persistent = flag("PERSISTENT");
+        added.floatingPoint = flag("FLOAT");
+        added.width = pass.value("WIDTH");
+        added.height = pass.value("HEIGHT");
         if (!target.isEmpty()) add(target, "image");
+    }
+    if (candidate->samplers.size() > 16) {
+        reportError("Too many textures for this GPU.");
+        return;
     }
     const auto start = ISFScanner::headerStart(source);
     const auto end = start < 0 ? -1 : source.indexOf("*/", start + 2);
@@ -489,43 +546,39 @@ varying vec2 isf_FragNormCoord;
         return;
     }
     const auto body = source.mid(end + 2);
-    // GLSL 1.20 and GLSL ES 1.00 do not portably support token pasting.
     // Specialize the pixel helpers for each named ISF texture.
     QList<QPair<QRegularExpression, QString>> imageReplacements;
-    for (auto it = types.cbegin(); it != types.cend(); ++it) {
-        if (it.value() != "sampler2D") continue;
-        const auto name = it.key();
+    QByteArray helpers;
+    for (const auto &name : std::as_const(candidate->samplers)) {
         const auto size = "_isflab_size_" + name;
         const auto pixel = "_isflab_pixel_" + name;
-        frag += "vec4 " + pixel.toUtf8() + "(vec2 p) { return texture2D(" + name.toUtf8() +
-                ", p / " + size.toUtf8() + "); }\n";
+        helpers += "vec4 " + pixel.toUtf8() + "(vec2 p) { return texture(" + name.toUtf8() +
+                   ", p / " + size.toUtf8() + "); }\n";
         imageReplacements.emplaceBack(QRegularExpression("\\bIMG_SIZE\\s*\\(\\s*" + name + "\\s*\\)"), size);
         imageReplacements.emplaceBack(QRegularExpression("\\bIMG_THIS_PIXEL\\s*\\(\\s*" + name + "\\s*\\)"), "texture2D(" + name + ", isf_FragNormCoord)");
         imageReplacements.emplaceBack(QRegularExpression("\\bIMG_PIXEL\\s*\\(\\s*" + name + "\\s*,"), pixel + "(");
     }
-    const auto specializeImageCalls = [&](QString shader) {
+    // A uniform the shader declares again (OpenGL accepts it) is already in the block
+    static const QRegularExpression redeclared(
+        R"(^[ \t]*uniform[ \t]+(?:(?:highp|mediump|lowp)[ \t]+)?\w+[ \t]+(\w+)[ \t]*;)",
+        QRegularExpression::MultilineOption);
+    const auto adapt = [&](QString shader) {
         for (const auto &[pattern, replacement] : imageReplacements)
             shader.replace(pattern, replacement);
-        return shader.toUtf8();
+        for (qsizetype from = 0;;) {
+            const auto match = redeclared.match(shader, from);
+            if (!match.hasMatch()) break;
+            if (candidate->offsets.contains(match.captured(1)) || types.contains(match.captured(1)))
+                shader.remove(match.capturedStart(), match.capturedLength());
+            else from = match.capturedEnd();
+        }
+        return shader;
     };
     const auto vertexPath = ISFScanner::companionVertexPath(path);
     QStringList includeFiles{path};
     QStringList vertexIncludes{vertexPath};
-    const QByteArray textureCompatibility = modern ? "#define texture2D texture\n#define textureCube texture\n" :
-        material ? "#define texture texture2D\n" : "";
-    QByteArray vert = version + textureCompatibility;
-    if (modern) vert += "#define varying out\n#define attribute in\n";
-    vert += frag + R"(
-attribute vec2 position;
-void isf_vertShaderInit() {
-    gl_Position = vec4(position, 0., 1.);
-    isf_FragNormCoord = position * .5 + .5;
-}
-#define vv_vertShaderInit isf_vertShaderInit
-)";
-    if (vertexPath.isEmpty()) {
-        vert += "void main() { isf_vertShaderInit(); }";
-    } else {
+    QString vertexBody;
+    if (!vertexPath.isEmpty()) {
         QFile vertexFile(vertexPath);
         if (!vertexFile.open(QIODevice::ReadOnly)) {
             reportError("Cannot read vertex shader: " + vertexPath);
@@ -537,86 +590,95 @@ void isf_vertShaderInit() {
             return;
         }
         if (vertexSource.startsWith("\xef\xbb\xbf")) vertexSource.remove(0, 3);
-        auto vertexBody = QString::fromUtf8(vertexSource);
         if (material) {
             QString error;
-            vertexBody = QString::fromUtf8(expandMaterialIncludes(vertexSource, vertexPath, 1, 0,
-                                                                  vertexIncludes, error));
+            vertexSource = expandMaterialIncludes(vertexSource, vertexPath, 1, 0, vertexIncludes, error);
             if (!error.isEmpty()) {
                 emit glslDiagnostic(DiagnosticStage::MaterialVertexInclude, vertexPath, error, 0);
                 reportError(error);
                 return;
             }
-            static const QRegularExpression output(
-                R"rx(^([ \t]*)out(?=[ \t]+\w+[ \t]+\w+[ \t]*(?:\[|;)))rx",
-                QRegularExpression::MultilineOption);
-            if (!modern) vertexBody.replace(output, "\\1varying");
         }
-        vert += "\n#line 1\n" + specializeImageCalls(vertexBody);
-        if (material)
-            vert += "\nvoid main() { isf_vertShaderInit(); materialVsFunc(isf_FragNormCoord); }\n";
+        vertexBody = adapt(QString::fromUtf8(vertexSource));
     }
     const int fragmentStartLine = source.left(end + 2).count('\n') + 1;
-    auto fragmentBody = body;
+    auto fragmentSource = body;
     if (material) {
         QString error;
-        fragmentBody = expandMaterialIncludes(body, path, fragmentStartLine, 0, includeFiles, error);
+        fragmentSource = expandMaterialIncludes(body, path, fragmentStartLine, 0, includeFiles, error);
         if (!error.isEmpty()) {
             emit glslDiagnostic(DiagnosticStage::MaterialInclude, path, error, 0);
             reportError(error);
             return;
         }
-        static const QRegularExpression input(
-            R"rx(^([ \t]*)in(?=[ \t]+\w+[ \t]+\w+[ \t]*(?:\[|;)))rx",
-            QRegularExpression::MultilineOption);
-        auto materialBody = QString::fromUtf8(fragmentBody);
-        if (!modern) materialBody.replace(input, "\\1varying");
-        fragmentBody = materialBody.toUtf8();
-        fragmentBody += "\nvoid main() { gl_FragColor = materialColorForPixel(isf_FragNormCoord); }\n";
     }
-    QByteArray fragmentPrelude = version + textureCompatibility;
-    if (modern) {
-        fragmentPrelude += "#define varying in\n"
-                           "out vec4 _isflab_fragColor;\n"
-                           "#define gl_FragColor _isflab_fragColor\n";
+    QHash<QString, int> locations;
+    int nextLocation = 1;
+    vertexBody = locateVaryings(vertexBody, true, locations, nextLocation);
+    const auto fragmentBody = locateVaryings(adapt(QString::fromUtf8(fragmentSource)), false, locations, nextLocation);
+
+    candidate->blockSize = (candidate->blockSize + 15) / 16 * 16;
+    block += "};\n";
+    const QByteArray compatibility = "#define texture2D texture\n#define textureCube texture\n"
+                                     "#define texture2DRect texture\n#define texture2DLod textureLod\n"
+                                     "#define texture2DProj textureProj\n";
+    const QByteArray declarations = compatibility + block + samplers + helpers + frag;
+
+    // The vertex shader draws as OpenGL does (y up), then turns the picture where the framebuffer asks for it
+    QByteArray vertex = "#version 440\n"
+                        "layout(location = 0) in vec2 position;\n"
+                        "layout(location = 0) out vec2 isf_FragNormCoord;\n" + declarations +
+                        "void isf_vertShaderInit() {\n"
+                        "    gl_Position = vec4(position, 0., 1.);\n"
+                        "    isf_FragNormCoord = position * .5 + .5;\n"
+                        "}\n"
+                        "#define vv_vertShaderInit isf_vertShaderInit\n" + renames(vertexBody).toUtf8() +
+                        "#define main isf_main\n";
+    if (vertexPath.isEmpty()) vertex += "void main() { isf_vertShaderInit(); }\n";
+    else {
+        vertex += "#line 1\n" + vertexBody.toUtf8();
+        if (material) vertex += "\nvoid main() { isf_vertShaderInit(); materialVsFunc(isf_FragNormCoord); }\n";
     }
-    frag.prepend(fragmentPrelude);
-    frag += "\n#line " + QByteArray::number(fragmentStartLine) + "\n"
-        + specializeImageCalls(QString::fromUtf8(fragmentBody));
-    auto candidate = std::make_unique<QOpenGLShaderProgram>();
-    const auto reportCompilerError = [&](const QString &stage, const QString &file, bool hasSource) {
-        const QString log = candidate->log().trimmed();
+    vertex += "\n#undef main\nvoid main() { isf_main(); gl_Position.y *= isf_ndcFlip; }\n";
+
+    QByteArray fragment = "#version 440\n"
+                          "layout(location = 0) in vec2 isf_FragNormCoord;\n"
+                          "layout(location = 0) out vec4 _isflab_fragColor;\n"
+                          "#define gl_FragColor _isflab_fragColor\n" + declarations +
+                          renames(fragmentBody).toUtf8() +
+                          "#line " + QByteArray::number(fragmentStartLine) + "\n" + fragmentBody.toUtf8();
+    if (material) fragment += "\nvoid main() { gl_FragColor = materialColorForPixel(isf_FragNormCoord); }\n";
+
+    const auto reportCompilerError = [&](const QString &stage, const QString &file, bool hasSource,
+                                         const QString &log) {
         int line = 0;
         auto diagnosticFile = file;
         if (hasSource) {
-            // Common OpenGL formats are ERROR: 0:42: ..., 0:42(5): ... and 0(42) : ... .
-            static const QRegularExpression location(
-                R"rx((?:^|\n)\s*(?:ERROR\s*:\s*)?(\d+)(?:\s*:\s*(\d+)\b|\((\d+)\)))rx",
-                QRegularExpression::CaseInsensitiveOption);
+            // glslang writes ERROR: <source string>:<line>: ..., the string empty or a number after #line
+            static const QRegularExpression location(R"rx((?:^|\n)\s*ERROR\s*:\s*([^:\n]*):(\d+):)rx");
             const auto match = location.match(log);
             if (match.hasMatch()) {
                 const int sourceId = match.captured(1).toInt();
-                if (sourceId == 0) line = match.captured(match.capturedLength(2) ? 2 : 3).toInt();
-                else if (const auto &files = stage == DiagnosticStage::Vertex ? vertexIncludes : includeFiles;
-                         material && sourceId < files.size()) {
+                const auto &files = stage == DiagnosticStage::Vertex ? vertexIncludes : includeFiles;
+                if (sourceId == 0) line = match.captured(2).toInt();
+                else if (material && sourceId < files.size()) {
                     diagnosticFile = files.at(sourceId);
-                    line = match.captured(match.capturedLength(2) ? 2 : 3).toInt();
+                    line = match.captured(2).toInt();
                 }
             }
         }
         emit glslDiagnostic(stage, diagnosticFile, log, line);
         reportError(stage + " failed" + (log.isEmpty() ? "." : ": " + log));
     };
-    if (!candidate->addShaderFromSourceCode(QOpenGLShader::Vertex, vert)) {
-        reportCompilerError(DiagnosticStage::Vertex, vertexPath, !vertexPath.isEmpty());
+    QString log;
+    candidate->vertex = bakeShader(rhi, vertex, QShader::VertexStage, &log);
+    if (!candidate->vertex.isValid()) {
+        reportCompilerError(DiagnosticStage::Vertex, vertexPath, !vertexPath.isEmpty(), log.trimmed());
         return;
     }
-    if (!candidate->addShaderFromSourceCode(QOpenGLShader::Fragment, frag)) {
-        reportCompilerError(DiagnosticStage::Fragment, path, true);
-        return;
-    }
-    if (!candidate->link()) {
-        reportCompilerError(DiagnosticStage::Linking, {}, false);
+    candidate->fragment = bakeShader(rhi, fragment, QShader::FragmentStage, &log);
+    if (!candidate->fragment.isValid()) {
+        reportCompilerError(DiagnosticStage::Fragment, path, true, log.trimmed());
         return;
     }
     program = std::move(candidate);
@@ -629,22 +691,15 @@ void isf_vertShaderInit() {
 
 // Image inputs, IMPORTED images and the transition placeholders, uploaded once after each change.
 // Audio inputs get a slot here and are filled by uploadAudioTextures.
-bool ShaderEngine::createTextures() {
+bool ShaderEngine::createTextures(QRhiResourceUpdateBatch *updates) {
     imagesDirty = false;
     textures.clear();
-    GLint limit = 0;
-    glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &limit);
-    if (std::count(types.cbegin(), types.cend(), QString("sampler2D")) > limit) {
-        program.reset();
-        reportError("Too many textures for this GPU.");
-        return false;
-    }
     for (auto it = types.cbegin(); it != types.cend(); ++it) {
         if (it.value() != "sampler2D") continue;
         if (std::any_of(renderPasses.begin(), renderPasses.end(),
                         [&](const RenderPass &pass) { return pass.target == it.key(); })) continue;
         if (audioTextures.contains(it.key())) {
-            textures.emplace_back(it.key(), nullptr);
+            textures.push_back({it.key(), nullptr, false});
             continue;
         }
         auto image = images.value(it.key());
@@ -657,23 +712,26 @@ bool ShaderEngine::createTextures() {
                 for (int x = 0; x < 256; ++x)
                     image.setPixelColor(x, y, it.key() == "endImage" ? QColor(y, 80, x) : QColor(x, y, 180));
         }
-        auto texture = std::make_unique<QOpenGLTexture>(glImage(image), QOpenGLTexture::DontGenerateMipMaps);
-        texture->setMinMagFilters(QOpenGLTexture::Linear, QOpenGLTexture::Linear);
+        const auto pixels = glImage(image);
+        auto texture = newTexture(rhi, QRhiTexture::RGBA8, pixels.size());
+        if (!texture) {
+            program.reset();
+            reportError("Could not allocate an image texture: " + it.key());
+            return false;
+        }
+        updates->uploadTexture(texture.get(), pixels);
         const auto imageSettings = header.value("IMPORTED").toObject().value(it.key()).toObject();
-        texture->setWrapMode(imageSettings.value("GL_TEXTURE_WRAP").toString() == "REPEAT"
-            ? QOpenGLTexture::Repeat : QOpenGLTexture::ClampToEdge);
-        textures.emplace_back(it.key(), std::move(texture));
+        textures.push_back({it.key(), std::move(texture),
+                            imageSettings.value("GL_TEXTURE_WRAP").toString() == "REPEAT"});
     }
     return true;
 }
 
 // One row per audio channel: the waveform around 0.5, or the FFT magnitudes, resampled to the width the
 // input asks for (MAX). A width of 1 holds the RMS level.
-void ShaderEngine::uploadAudioTextures(int textureLimit) {
+void ShaderEngine::uploadAudioTextures(int textureLimit, QRhiResourceUpdateBatch *updates) {
     const bool changed = uploadedAudio != audioFrame;
-    const bool useFloat = !QOpenGLContext::currentContext()->isOpenGLES() &&
-                          QOpenGLContext::currentContext()->format().majorVersion() >= 3;
-    for (auto &[name, texture] : textures) {
+    for (auto &[name, texture, repeat] : textures) {
         const auto input = audioTextures.constFind(name);
         if (input == audioTextures.cend() || (!changed && texture)) continue;
         const QList<QList<float>> empty;
@@ -681,14 +739,9 @@ void ShaderEngine::uploadAudioTextures(int textureLimit) {
         const int height = qMax(1, int(channels.size()));
         const int nativeWidth = input->spectrum ? 1024 : 2048;
         const int width = qMin(textureLimit, input->width > 0 ? input->width : nativeWidth);
-        if (!texture || texture->width() != width || texture->height() != height) {
-            texture = std::make_unique<QOpenGLTexture>(QOpenGLTexture::Target2D);
-            texture->setFormat(useFloat ? QOpenGLTexture::RGBA32F : QOpenGLTexture::RGBA8_UNorm);
-            texture->setSize(width, height);
-            texture->allocateStorage(QOpenGLTexture::RGBA, useFloat ? QOpenGLTexture::Float32 : QOpenGLTexture::UInt8);
-            texture->setMinMagFilters(QOpenGLTexture::Linear, QOpenGLTexture::Linear);
-            texture->setWrapMode(QOpenGLTexture::ClampToEdge);
-        }
+        if (!texture || texture->pixelSize() != QSize(width, height))
+            texture = newTexture(rhi, QRhiTexture::RGBA32F, QSize(width, height));
+        if (!texture) continue;
         QList<float> pixels(width * height * 4, 1.f);
         for (int y = 0; y < height; ++y) {
             const QList<float> silence;
@@ -710,46 +763,95 @@ void ShaderEngine::uploadAudioTextures(int textureLimit) {
                 pixels[offset] = pixels[offset + 1] = pixels[offset + 2] = qBound(0.f, value, 1.f);
             }
         }
-        if (useFloat) texture->setData(QOpenGLTexture::RGBA, QOpenGLTexture::Float32, pixels.constData());
-        else {
-            QByteArray bytes(pixels.size(), Qt::Uninitialized);
-            for (qsizetype i = 0; i < pixels.size(); ++i) bytes[i] = char(qRound(pixels.at(i) * 255.f));
-            texture->setData(QOpenGLTexture::RGBA, QOpenGLTexture::UInt8, bytes.constData());
-        }
+        const QByteArray bytes(reinterpret_cast<const char *>(pixels.constData()), pixels.size() * sizeof(float));
+        updates->uploadTexture(texture.get(), QRhiTextureUploadDescription(
+            QRhiTextureUploadEntry(0, 0, QRhiTextureSubresourceUploadDescription(bytes))));
     }
     uploadedAudio = audioFrame;
 }
 
-void ShaderEngine::render(GLuint screen, const QSize &viewportSize) {
-    if (viewportSize.isEmpty()) return;
-    glBindFramebuffer(GL_FRAMEBUFFER, screen);
-    glViewport(0, 0, viewportSize.width(), viewportSize.height());
-    glClearColor(0.08f, 0.09f, 0.11f, 1.0f);
-    glClear(GL_COLOR_BUFFER_BIT);
-    const QSize size = renderSize(viewportSize);
-    if (!shaderInputs.empty()) renderShaderInputs(screen, viewportSize);
-    if (fxInput && !filterEnabled) {
-        if (playing) time += qMin(clock.restart() / 1000.0, 0.25);
-        updateVideoInput(screen);
-        const auto shader = shaderInputs.find("inputImage");
-        const QImage input = shader != shaderInputs.end() && shader->second->usable
-            ? shader->second->output->toImage() : images.value("inputImage", videoFrame);
-        glBindFramebuffer(GL_FRAMEBUFFER, screen);
-        const QSize fitted = size.scaled(viewportSize, Qt::KeepAspectRatio);
-        QOpenGLPaintDevice device(viewportSize);
-        {
-            QPainter painter(&device);
-            painter.setRenderHint(QPainter::SmoothPixmapTransform);
-            painter.drawImage(QRect(QPoint((viewportSize.width() - fitted.width()) / 2,
-                                           (viewportSize.height() - fitted.height()) / 2), fitted), input);
-        }
-        emit timeChanged(time);
+void ShaderEngine::render(QRhiCommandBuffer *cb, const QSize &viewportSize, QRhiRenderTarget *screen) {
+    if (!rhi || viewportSize.isEmpty()) return;
+    if (!shaderInputs.empty()) renderShaderInputs(cb);
+    auto *updates = rhi->nextResourceUpdateBatch();
+    if (!verticesUploaded) {
+        const float triangle[] = {-1, -1, 3, -1, -1, 3};
+        updates->uploadStaticBuffer(vertices.get(), triangle);
+        verticesUploaded = true;
+    }
+    const bool drawn = renderPicture(cb, viewportSize, updates);
+    if (!screen) {
+        if (updates) cb->resourceUpdate(updates);
         return;
     }
-    if (dirty) compile();
-    if (!program) return;
-    GLint textureLimit = 0;
-    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &textureLimit);
+    const bool shown = drawn && output && screenBlit.prepare(rhi, screen, output->texture.get(),
+        !rhi->isYUpInFramebuffer(), updates ? updates : (updates = rhi->nextResourceUpdateBatch()));
+    cb->beginPass(screen, background, {1.0f, 0}, updates);
+    if (shown) {
+        const QSize fitted = output->size().scaled(screen->pixelSize(), Qt::KeepAspectRatio);
+        screenBlit.draw(cb, QRhiViewport((screen->pixelSize().width() - fitted.width()) / 2,
+                                         (screen->pixelSize().height() - fitted.height()) / 2,
+                                         fitted.width(), fitted.height()));
+    }
+    cb->endPass();
+}
+
+QImage ShaderEngine::renderImage(const QSize &size) {
+    if (!rhi) return {};
+    QRhiCommandBuffer *cb = nullptr;
+    if (rhi->beginOffscreenFrame(&cb) != QRhi::FrameOpSuccess) return {};
+    render(cb, size);
+    QRhiReadbackResult result;
+    if (output) {
+        auto *updates = rhi->nextResourceUpdateBatch();
+        updates->readBackTexture({output->texture.get()}, &result);
+        cb->resourceUpdate(updates);
+    }
+    rhi->endOffscreenFrame(); // completes the read-back
+    if (result.data.isEmpty()) return {};
+    const QImage pixels(reinterpret_cast<const uchar *>(result.data.constData()), result.pixelSize.width(),
+                        result.pixelSize.height(), QImage::Format_RGBA8888);
+    return glImage(pixels); // mirrored again: the top row first
+}
+
+bool ShaderEngine::ensurePicture(const QSize &size) {
+    if (output && output->size() == size) return true;
+    if (!output) output = std::make_unique<RhiTarget>();
+    const int limit = rhi->resourceLimit(QRhi::TextureSizeMax);
+    if (size.width() <= limit && size.height() <= limit && output->create(rhi, QRhiTexture::RGBA8, size)) return true;
+    output.reset();
+    return false;
+}
+
+// The picture of this frame; `updates` is handed to `cb` (and set to null) before the first pass.
+bool ShaderEngine::renderPicture(QRhiCommandBuffer *cb, const QSize &viewportSize,
+                                 QRhiResourceUpdateBatch *&updates) {
+    const QSize size = renderSize(viewportSize);
+    if (fxInput && !filterEnabled) {
+        if (playing) time += qMin(clock.restart() / 1000.0, 0.25);
+        updateVideoInput(updates);
+        emit timeChanged(time);
+        const auto shader = shaderInputs.find("inputImage");
+        QRhiTexture *input = nullptr;
+        if (shader != shaderInputs.end() && shader->second->usable) input = shader->second->engine.picture();
+        else {
+            const auto image = glImage(images.value("inputImage", videoFrame));
+            if (image.isNull()) return false;
+            if (!unfiltered || unfiltered->pixelSize() != image.size())
+                unfiltered = newTexture(rhi, QRhiTexture::RGBA8, image.size());
+            if (!unfiltered) return false;
+            updates->uploadTexture(unfiltered.get(), image);
+            input = unfiltered.get();
+        }
+        if (!ensurePicture(size) || !inputBlit.prepare(rhi, output->target.get(), input, false, updates)) return false;
+        cb->beginPass(output->target.get(), background, {1.0f, 0}, std::exchange(updates, nullptr));
+        inputBlit.draw(cb, QRhiViewport(0, 0, size.width(), size.height()));
+        cb->endPass();
+        return true;
+    }
+    if (dirty) compile(updates);
+    if (!program) return false;
+    const int textureLimit = rhi->resourceLimit(QRhi::TextureSizeMax);
     QHash<QString, double> variables;
     for (auto it = values.cbegin(); it != values.cend(); ++it) {
         bool numeric = false;
@@ -772,14 +874,10 @@ void ShaderEngine::render(GLuint screen, const QSize &viewportSize) {
     };
     if (!fixedRenderSize.isEmpty() && (size.width() > textureLimit || size.height() > textureLimit)) {
         rejectBuffers("Fixed resolution exceeds the GPU texture limit.");
-        return;
+        return false;
     }
     constexpr qint64 bufferBudget = 256LL * 1024 * 1024;
-    // The picture is rendered into a target of its own when its size is fixed, or when an output shares it: the
-    // outputs then read the texture (the widget's framebuffer has none). Nothing changes while no output is enabled.
-    const bool shared = outputManager.active() && !outputTargetFailed && fixedRenderSize.isEmpty();
-    const bool offscreen = !fixedRenderSize.isEmpty() || shared;
-    qint64 bytes = offscreen ? qint64(size.width()) * size.height() * 4 : 0;
+    qint64 bytes = fixedRenderSize.isEmpty() ? 0 : qint64(size.width()) * size.height() * 4;
     std::vector<QSize> passSizes;
     for (const auto &pass : renderPasses) {
         const QSize passSize(pass.target.isEmpty() ? size : QSize(dimension(pass.width, size.width()),
@@ -787,7 +885,7 @@ void ShaderEngine::render(GLuint screen, const QSize &viewportSize) {
         if (!pass.target.isEmpty()) {
             if (passSize.isEmpty() || passSize.width() > textureLimit || passSize.height() > textureLimit) {
                 rejectBuffers("Invalid buffer dimensions for pass: " + pass.target);
-                return;
+                return false;
             }
             bytes += qint64(passSize.width()) * passSize.height() * (pass.floatingPoint ? 32 : 8);
         }
@@ -795,13 +893,12 @@ void ShaderEngine::render(GLuint screen, const QSize &viewportSize) {
     }
     if (bytes > bufferBudget) {
         rejectBuffers("Preview buffers exceed 256 MiB. Try a smaller render size.");
-        return;
+        return false;
     }
     if (!bufferError.isEmpty()) {
         bufferError.clear();
         reportCompiled();
     }
-    if (fixedOutput && (!offscreen || fixedOutput->size() != size)) fixedOutput.reset();
     // Release all obsolete buffers before allocating replacements.
     for (size_t i = 0; i < renderPasses.size(); ++i) {
         auto &pass = renderPasses[i];
@@ -810,157 +907,178 @@ void ShaderEngine::render(GLuint screen, const QSize &viewportSize) {
             pass.write.reset();
         }
     }
-    if (offscreen && !fixedOutput) {
-        if (fixedOutputError) return;
-        if (QOpenGLFramebufferObject::hasOpenGLFramebufferBlit() && size.width() <= textureLimit && size.height() <= textureLimit)
-            fixedOutput = std::make_unique<QOpenGLFramebufferObject>(size);
-        glBindFramebuffer(GL_FRAMEBUFFER, screen);
-        if (!fixedOutput || !fixedOutput->isValid()) {
-            fixedOutput.reset();
-            if (shared) { // the preview keeps rendering to the screen, the outputs get nothing
-                outputTargetFailed = true;
-                qWarning("ISFLab: no offscreen render target for the video outputs.");
-            } else {
-                fixedOutputError = true;
-                reportError("Fixed resolution unavailable. Try a smaller size or switch to Auto.");
-                return;
-            }
-        } else if (!shared) {
-            reportCompiled();
-        }
+    const bool resized = !output || output->size() != size;
+    if (fixedOutputError) return false;
+    if (!ensurePicture(size)) {
+        if (!fixedRenderSize.isEmpty()) fixedOutputError = true;
+        reportError("Fixed resolution unavailable. Try a smaller size or switch to Auto.");
+        return false;
     }
+    if (resized && !fixedRenderSize.isEmpty()) reportCompiled();
 
-    if (imagesDirty && !createTextures()) return;
-    if (!audioTextures.isEmpty()) uploadAudioTextures(textureLimit);
+    if (imagesDirty && !createTextures(updates)) return false;
+    if (!audioTextures.isEmpty()) uploadAudioTextures(textureLimit, updates);
     const float delta = playing && frame > 0 ? qMin(clock.restart() / 1000.0, 0.25) : 0.0;
     if (delta == 0) clock.restart();
     time += delta;
-    updateVideoInput(screen);
+    updateVideoInput(updates);
     const auto now = QDateTime::currentDateTime();
-    program->bind();
-    program->setUniformValue(uniform("TIME"), float(time));
-    program->setUniformValue(uniform("CLOCK_TIME"), float(materialClock.elapsed() / 1000.0));
-    program->setUniformValue(uniform("TIMEDELTA"), delta);
-    program->setUniformValue(uniform("FRAMEINDEX"), frame);
-    program->setUniformValue(uniform("DATE"), float(now.date().year()), float(now.date().month()),
-                             float(now.date().day()), now.time().msecsSinceStartOfDay() / 1000.f);
+
+    // The values every pass shares
+    QByteArray block(program->blockSize, 0);
+    const auto write = [&](QByteArray &to, const QString &name, const void *data, int bytes) {
+        const auto offset = program->offsets.constFind(name);
+        if (offset != program->offsets.cend()) std::memcpy(to.data() + *offset, data, size_t(bytes));
+    };
+    const auto writeFloats = [&](QByteArray &to, const QString &name, std::initializer_list<float> values) {
+        write(to, name, values.begin(), int(values.size() * sizeof(float)));
+    };
+    const auto writeInt = [&](QByteArray &to, const QString &name, qint32 value) {
+        write(to, name, &value, sizeof value);
+    };
+    writeFloats(block, "TIME", {float(time)});
+    writeFloats(block, "CLOCK_TIME", {float(materialClock.elapsed() / 1000.0)});
+    writeFloats(block, "TIMEDELTA", {delta});
+    writeInt(block, "FRAMEINDEX", frame);
+    writeFloats(block, "isf_ndcFlip", {rhiNdcFlip(rhi)});
+    writeFloats(block, "DATE", {float(now.date().year()), float(now.date().month()), float(now.date().day()),
+                                now.time().msecsSinceStartOfDay() / 1000.f});
     for (auto it = values.begin(); it != values.end(); ++it) {
         const auto type = types.value(it.key());
-        const auto name = it.key().toUtf8();
-        if (type == "float") program->setUniformValue(uniform(name), value(it.key()).toFloat());
-        else if (type == "int" || type == "bool") program->setUniformValue(uniform(name), it.value().toInt());
-        else if (type == "vec2") program->setUniformValue(uniform(name), it.value().value<QVector2D>());
-        else if (type == "vec3") program->setUniformValue(uniform(name), it.value().value<QVector3D>());
-        else if (type == "vec4") program->setUniformValue(uniform(name), it.value().value<QVector4D>());
+        if (type == "float") writeFloats(block, it.key(), {value(it.key()).toFloat()});
+        else if (type == "int" || type == "bool") writeInt(block, it.key(), it.value().toInt());
+        else if (type == "vec2") {
+            const auto v = it.value().value<QVector2D>();
+            writeFloats(block, it.key(), {v.x(), v.y()});
+        } else if (type == "vec3") {
+            const auto v = it.value().value<QVector3D>();
+            writeFloats(block, it.key(), {v.x(), v.y(), v.z()});
+        } else if (type == "vec4") {
+            const auto v = it.value().value<QVector4D>();
+            writeFloats(block, it.key(), {v.x(), v.y(), v.z(), v.w()});
+        }
     }
-    for (const auto &[name, output] : generators.evaluate({values, eventCounts, materialChoices, time, delta}))
-        program->setUniformValue(uniform(name.toUtf8()), float(output));
-    if (vao) QOpenGLContext::currentContext()->extraFunctions()->glBindVertexArray(vao);
-    glBindBuffer(GL_ARRAY_BUFFER, vbo);
-    const int position = program->attributeLocation("position");
-    program->enableAttributeArray(position);
-    program->setAttributeBuffer(position, GL_FLOAT, 0, 2);
-    const auto clearBuffer = [&](QOpenGLFramebufferObject &buffer) {
-        glBindFramebuffer(GL_FRAMEBUFFER, buffer.handle());
-        glClearColor(0, 0, 0, 0);
-        glClear(GL_COLOR_BUFFER_BIT);
+    for (const auto &[name, result] : generators.evaluate({values, eventCounts, materialChoices, time, delta}))
+        writeFloats(block, name, {float(result)});
+
+    const auto fail = [&](const QString &message) {
+        for (auto &buffer : renderPasses) {
+            buffer.read.reset();
+            buffer.write.reset();
+        }
+        program.reset();
+        reportError(message);
+        return false;
     };
+    std::vector<RhiTarget *> cleared;
     for (size_t i = 0; i < renderPasses.size(); ++i) {
         auto &pass = renderPasses[i];
         if (pass.target.isEmpty()) continue;
         if (!pass.read) {
-            QOpenGLFramebufferObjectFormat format;
-            if (pass.floatingPoint) format.setInternalTextureFormat(GL_RGBA32F);
-            pass.read = std::make_unique<QOpenGLFramebufferObject>(passSizes[i], format);
-            pass.write = std::make_unique<QOpenGLFramebufferObject>(passSizes[i], format);
-            if (!pass.read->isValid() || !pass.write->isValid()) {
-                glBindFramebuffer(GL_FRAMEBUFFER, screen);
-                program->disableAttributeArray(position);
-    if (vao) QOpenGLContext::currentContext()->extraFunctions()->glBindVertexArray(0);
-                program->release();
-                for (auto &buffer : renderPasses) {
-                    buffer.read.reset();
-                    buffer.write.reset();
-                }
-                program.reset();
-                reportError("Could not allocate preview pass buffers.");
-                return;
-            }
-            clearBuffer(*pass.read);
+            const auto format = pass.floatingPoint ? QRhiTexture::RGBA32F : QRhiTexture::RGBA8;
+            pass.read = std::make_unique<RhiTarget>();
+            pass.write = std::make_unique<RhiTarget>();
+            if (!pass.read->create(rhi, format, passSizes[i]) || !pass.write->create(rhi, format, passSizes[i]))
+                return fail("Could not allocate preview pass buffers.");
+            cleared.push_back(pass.read.get());
         } else if (resetHistory || !pass.persistent) {
-            clearBuffer(*pass.read);
+            cleared.push_back(pass.read.get());
         }
-    }
-    for (size_t i = 0; i < textures.size(); ++i) {
-        auto &[name, texture] = textures[i];
-        const auto shader = shaderInputs.find(name);
-        QSize textureSize(texture->width(), texture->height());
-        if (shader != shaderInputs.end() && shader->second->usable) {
-            const auto &output = shader->second->output;
-            glActiveTexture(GL_TEXTURE0 + GLuint(i));
-            glBindTexture(GL_TEXTURE_2D, output->texture());
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-            textureSize = output->size();
-        } else {
-            texture->bind(i);
-        }
-        program->setUniformValue(uniform(name.toUtf8()), GLint(i));
-        program->setUniformValue(uniform(("_isflab_size_" + name).toUtf8()), float(textureSize.width()), float(textureSize.height()));
     }
     resetHistory = false;
+    cb->resourceUpdate(std::exchange(updates, nullptr));
+    for (RhiTarget *target : cleared) {
+        cb->beginPass(target->target.get(), QColor(0, 0, 0, 0), {1.0f, 0});
+        cb->endPass();
+    }
+
     for (size_t i = 0; i < renderPasses.size(); ++i) {
         auto &pass = renderPasses[i];
-        glBindFramebuffer(GL_FRAMEBUFFER, pass.write ? pass.write->handle() : (fixedOutput ? fixedOutput->handle() : screen));
         const auto passSize = passSizes[i];
-        glViewport(0, 0, passSize.width(), passSize.height());
-        program->setUniformValue(uniform("PASSINDEX"), GLint(i));
-        program->setUniformValue(uniform("RENDERSIZE"), float(passSize.width()), float(passSize.height()));
-        GLuint unit = GLuint(textures.size());
-        for (auto &input : renderPasses) {
-            if (!input.read) continue;
-            glActiveTexture(GL_TEXTURE0 + unit);
-            glBindTexture(GL_TEXTURE_2D, input.read->texture());
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-            program->setUniformValue(uniform(input.target.toUtf8()), GLint(unit++));
-            program->setUniformValue(uniform(("_isflab_size_" + input.target).toUtf8()), float(input.read->width()), float(input.read->height()));
+        QByteArray passBlock = block;
+        writeInt(passBlock, "PASSINDEX", int(i));
+        writeFloats(passBlock, "RENDERSIZE", {float(passSize.width()), float(passSize.height())});
+        // What each sampler shows in this pass, in binding order
+        QList<QRhiShaderResourceBinding> bindings;
+        QVector<quint64> bound;
+        if (!pass.uniforms) {
+            pass.uniforms.reset(rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, program->blockSize));
+            if (!pass.uniforms->create()) return fail("Could not allocate the shader's values.");
         }
-        if (pass.write) {
-            glClearColor(0, 0, 0, 0);
-            glClear(GL_COLOR_BUFFER_BIT);
+        bindings << QRhiShaderResourceBinding::uniformBuffer(0,
+            QRhiShaderResourceBinding::VertexStage | QRhiShaderResourceBinding::FragmentStage, pass.uniforms.get());
+        for (int unit = 0; unit < program->samplers.size(); ++unit) {
+            const auto &name = program->samplers.at(unit);
+            QRhiTexture *texture = nullptr;
+            bool repeat = false;
+            for (const auto &input : renderPasses)
+                if (input.target == name && input.read) texture = input.read->texture.get();
+            for (const auto &entry : textures)
+                if (entry.name == name) {
+                    texture = entry.texture.get();
+                    repeat = entry.repeat;
+                }
+            const auto shader = shaderInputs.find(name);
+            if (shader != shaderInputs.end() && shader->second->usable) {
+                texture = shader->second->engine.picture();
+                repeat = false;
+            }
+            if (!texture) return fail("Missing texture: " + name);
+            writeFloats(passBlock, "_isflab_size_" + name,
+                        {float(texture->pixelSize().width()), float(texture->pixelSize().height())});
+            bindings << QRhiShaderResourceBinding::sampledTexture(unit + 1,
+                QRhiShaderResourceBinding::VertexStage | QRhiShaderResourceBinding::FragmentStage,
+                texture, (repeat ? repeatSampler : clampSampler).get());
+            bound << texture->globalResourceId();
         }
-        glDrawArrays(GL_TRIANGLES, 0, 3);
+        if (!pass.bindings) {
+            pass.bindings.reset(rhi->newShaderResourceBindings());
+            pass.bindings->setBindings(bindings.cbegin(), bindings.cend());
+            if (!pass.bindings->create()) return fail("Could not bind the shader's resources.");
+            pass.bound = bound;
+        } else if (pass.bound != bound) {
+            pass.bindings->setBindings(bindings.cbegin(), bindings.cend());
+            pass.bindings->updateResources();
+            pass.bound = bound;
+        }
+        RhiTarget *target = pass.write ? pass.write.get() : output.get();
+        if (!pass.pipeline) {
+            pass.pipeline.reset(rhi->newGraphicsPipeline());
+            pass.pipeline->setShaderStages({{QRhiShaderStage::Vertex, program->vertex},
+                                            {QRhiShaderStage::Fragment, program->fragment}});
+            QRhiVertexInputLayout layout;
+            layout.setBindings({{2 * sizeof(float)}});
+            layout.setAttributes({{0, 0, QRhiVertexInputAttribute::Float2, 0}});
+            pass.pipeline->setVertexInputLayout(layout);
+            pass.pipeline->setShaderResourceBindings(pass.bindings.get());
+            pass.pipeline->setRenderPassDescriptor(target->pass.get());
+            if (!pass.pipeline->create()) {
+                const QString message = "The graphics driver could not build this shader.";
+                emit glslDiagnostic(DiagnosticStage::Linking, {}, message, 0);
+                return fail(DiagnosticStage::Linking + " failed: " + message);
+            }
+        }
+        auto *upload = rhi->nextResourceUpdateBatch();
+        upload->updateDynamicBuffer(pass.uniforms.get(), 0, quint32(passBlock.size()), passBlock.constData());
+        const QColor clear = pass.write ? QColor(0, 0, 0, 0) : background;
+        cb->beginPass(target->target.get(), clear, {1.0f, 0}, upload);
+        cb->setGraphicsPipeline(pass.pipeline.get());
+        cb->setViewport(QRhiViewport(0, 0, passSize.width(), passSize.height()));
+        cb->setShaderResources(pass.bindings.get());
+        const QRhiCommandBuffer::VertexInput input(vertices.get(), 0);
+        cb->setVertexInput(0, 1, &input);
+        cb->draw(3);
+        cb->endPass();
         if (pass.write) std::swap(pass.read, pass.write);
     }
     if (!playing)
         for (auto &pass : renderPasses)
             if (pass.persistent && pass.write) std::swap(pass.read, pass.write);
-    glActiveTexture(GL_TEXTURE0);
-    program->disableAttributeArray(position);
-    if (vao) QOpenGLContext::currentContext()->extraFunctions()->glBindVertexArray(0);
-    program->release();
-    if (fixedOutput && outputManager.active()) // the picture as rendered, before it is fitted on the screen
-        outputManager.publish(fixedOutput->handle(), fixedOutput->texture(), size, screen);
-    if (fixedOutput) {
-        const QSize fitted = size.scaled(viewportSize, Qt::KeepAspectRatio);
-        const QRect destination(QPoint((viewportSize.width() - fitted.width()) / 2,
-                                      (viewportSize.height() - fitted.height()) / 2), fitted);
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, fixedOutput->handle());
-        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, screen);
-        QOpenGLContext::currentContext()->extraFunctions()->glBlitFramebuffer(
-            0, 0, size.width(), size.height(),
-            destination.x(), destination.y(), destination.x() + destination.width(),
-            destination.y() + destination.height(), GL_COLOR_BUFFER_BIT, GL_LINEAR);
-        glBindFramebuffer(GL_FRAMEBUFFER, screen);
-        glViewport(0, 0, viewportSize.width(), viewportSize.height());
-    }
+    if (outputManager.active()) // the picture as rendered, before it is fitted on the screen
+        outputManager.publish(rhi, cb, output->texture.get());
     // An event input is true for exactly one frame.
     for (auto event = eventCounts.keyBegin(); event != eventCounts.keyEnd(); ++event) values[*event] = false;
     if (playing) ++frame;
     emit timeChanged(time);
+    return true;
 }

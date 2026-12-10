@@ -29,7 +29,18 @@ if(NOT DEFINED ISFLAB_TAG_VERSION AND NOT ISFLAB_RELEASE_BUILD)
     endforeach()
 endif()
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets OpenGL OpenGLWidgets Multimedia)
+# QRhi (Metal, Direct3D 11, OpenGL on Linux) and its shaders, baked at run time. QRhiWidget needs Qt 6.7; QRhi is
+# semi-public, in Qt's private headers.
+set(QT_NO_PRIVATE_MODULE_WARNING ON)
+find_package(Qt6 6.7 REQUIRED COMPONENTS Widgets Multimedia ShaderTools)
+foreach(private GuiPrivate ShaderToolsPrivate)
+    if(NOT TARGET Qt6::${private}) # up to Qt 6.8 they come with their public modules
+        find_package(Qt6 QUIET COMPONENTS ${private})
+    endif()
+    if(NOT TARGET Qt6::${private})
+        message(FATAL_ERROR "Qt6::${private} not found: QRhi needs Qt's private headers")
+    endif()
+endforeach()
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
@@ -50,9 +61,10 @@ add_library(ISFLabEngine STATIC
     src/engine/TestPatterns.h src/engine/TestPatterns.cpp
     src/engine/ShaderChecker.h src/engine/ShaderChecker.cpp
     src/engine/ShaderThumbnail.h src/engine/ShaderThumbnail.cpp
+    src/engine/RhiSupport.h src/engine/RhiSupport.cpp
 )
 target_include_directories(ISFLabEngine PUBLIC src/engine src/engine/input)
-target_link_libraries(ISFLabEngine PUBLIC ISFLabCore Qt6::Gui Qt6::OpenGL)
+target_link_libraries(ISFLabEngine PUBLIC ISFLabCore Qt6::Gui Qt6::GuiPrivate Qt6::ShaderToolsPrivate)
 
 qt_add_resources(ISFLabEngine madmapper PREFIX "/madmapper" BASE "third_party/madmapper"
     FILES third_party/madmapper/MadCommon.glsl third_party/madmapper/MadNoise.glsl
@@ -79,39 +91,25 @@ qt_add_executable(ISFLab WIN32 MACOSX_BUNDLE
     src/app/ShaderPreview.h src/app/ShaderPreview.cpp
 )
 qt_add_resources(ISFLab branding PREFIX "/" FILES assets/ISFLab-rounded.png)
+# NDI, OMT, Syphon and Spout are pxs-av's. Added before pxs-qt, which would otherwise bring its own pinned copy.
+set(PXS_AV_AUDIO OFF)
+set(PXS_AV_SYPHON ${APPLE})
+set(PXS_AV_SPOUT ${WIN32})
+if(APPLE)
+    enable_language(C OBJC OBJCXX) # before pxs-av: Syphon's sources are Objective-C
+endif()
+add_subdirectory(third_party/pxs-av EXCLUDE_FROM_ALL)
+
 set(live_source src/engine/input/NoLiveInput.cpp)
 set(live_libraries)
 if(APPLE)
-    enable_language(C OBJC OBJCXX)
     set_property(TARGET ISFLabEngine PROPERTY OBJCXX_STANDARD 17)
     set(live_source src/engine/input/SyphonInput.mm)
     set_source_files_properties(src/engine/input/SyphonInput.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
-    set(syphon_dir "${CMAKE_CURRENT_SOURCE_DIR}/third_party/syphon")
-    file(GLOB syphon_headers "${syphon_dir}/*.h")
-    file(COPY ${syphon_headers} DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/syphon-include/Syphon")
-    file(GLOB syphon_sources "${syphon_dir}/*.m" "${syphon_dir}/*.c")
-    list(FILTER syphon_sources EXCLUDE REGEX "Metal")
-    add_library(isflab_syphon STATIC ${syphon_sources})
-    set_target_properties(isflab_syphon PROPERTIES AUTOMOC OFF)
-    target_include_directories(isflab_syphon PUBLIC "${CMAKE_CURRENT_BINARY_DIR}/syphon-include" PRIVATE "${syphon_dir}")
-    target_compile_definitions(isflab_syphon PRIVATE SYPHON_CORE_SHARE GL_SILENCE_DEPRECATION)
-    target_compile_options(isflab_syphon PRIVATE "SHELL:-include \"${syphon_dir}/Syphon_Prefix.pch\""
-        $<$<COMPILE_LANGUAGE:OBJC>:-fobjc-arc>)
-    target_link_libraries(isflab_syphon PUBLIC "-framework Cocoa" "-framework OpenGL" "-framework IOSurface" "-framework Foundation")
-    set(live_libraries isflab_syphon)
+    set(live_libraries pxs-av::syphon "-framework Metal")
 elseif(WIN32)
     set(live_source src/engine/input/SpoutInput.cpp)
-    set(spout_dir "${CMAKE_CURRENT_SOURCE_DIR}/third_party/spout/SPOUTSDK/SpoutGL")
-    add_library(isflab_spout STATIC
-        "${spout_dir}/Spout.cpp" "${spout_dir}/SpoutCopy.cpp" "${spout_dir}/SpoutDirectX.cpp"
-        "${spout_dir}/SpoutFrameCount.cpp" "${spout_dir}/SpoutGL.cpp" "${spout_dir}/SpoutGLextensions.cpp"
-        "${spout_dir}/SpoutReceiver.cpp" "${spout_dir}/SpoutSender.cpp" "${spout_dir}/SpoutSenderNames.cpp"
-        "${spout_dir}/SpoutSharedMemory.cpp" "${spout_dir}/SpoutUtils.cpp")
-    set_target_properties(isflab_spout PROPERTIES AUTOMOC OFF)
-    target_include_directories(isflab_spout PUBLIC "${spout_dir}")
-    target_compile_definitions(isflab_spout PUBLIC SPOUT_BUILD_STATIC)
-    target_link_libraries(isflab_spout PUBLIC opengl32 d3d9 d3d11 dxgi version winmm shlwapi)
-    set(live_libraries isflab_spout)
+    set(live_libraries pxs-av::spout d3d11)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_package(PkgConfig QUIET)
     if(PkgConfig_FOUND)
@@ -122,18 +120,19 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         endif()
     endif()
 endif()
-target_sources(ISFLabEngine PRIVATE src/engine/input/LiveInput.h ${live_source})
+target_sources(ISFLabEngine PRIVATE src/engine/input/LiveInput.h src/engine/input/NetworkInput.cpp ${live_source})
 target_link_libraries(ISFLabEngine PRIVATE ${live_libraries})
 
 # Video outputs: the rendered picture shared with other software. Each one is optional at build time (an option, and
 # its platform) and does nothing until it is enabled in the application.
 #  - Syphon (macOS), Spout (Windows): the GPU texture is shared, never read back
 #  - v4l2loopback (Linux): a virtual webcam; needs the kernel's V4L2 header, and the module at run time
-#  - OMT (all platforms): network; libomt and libvmx are loaded at run time, no build-time dependency
+#  - NDI and OMT (all platforms): network, as sources too; the NDI runtime, libomt and libvmx are loaded at run time
 option(ISFLAB_OUTPUT_SYPHON "Syphon video output (macOS)" ON)
 option(ISFLAB_OUTPUT_SPOUT "Spout video output (Windows)" ON)
 option(ISFLAB_OUTPUT_V4L2 "Virtual webcam video output through v4l2loopback (Linux)" ON)
-option(ISFLAB_OUTPUT_OMT "OMT (Open Media Transport) network video output, libomt loaded at run time" ON)
+option(ISFLAB_OUTPUT_OMT "OMT (Open Media Transport) network video, libomt loaded at run time" ON)
+option(ISFLAB_OUTPUT_NDI "NDI network video, the NDI runtime loaded at run time" ON)
 target_sources(ISFLabEngine PRIVATE
     src/engine/output/VideoOutput.h src/engine/output/PixelConvert.h src/engine/output/PixelConvert.cpp
     src/engine/output/CpuSendThread.h src/engine/output/CpuSendThread.cpp
@@ -160,13 +159,21 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND ISFLAB_OUTPUT_V4L2)
     endif()
 endif()
 if(ISFLAB_OUTPUT_OMT)
-    target_sources(ISFLabEngine PRIVATE src/engine/output/OutputOmt.cpp)
     target_compile_definitions(ISFLabEngine PRIVATE ISFLAB_OUTPUT_OMT)
+    target_link_libraries(ISFLabEngine PRIVATE pxs-av::omt)
 endif()
+if(ISFLAB_OUTPUT_NDI)
+    target_compile_definitions(ISFLabEngine PRIVATE ISFLAB_OUTPUT_NDI)
+    target_link_libraries(ISFLabEngine PRIVATE pxs-av::ndi)
+endif()
+if(ISFLAB_OUTPUT_OMT OR ISFLAB_OUTPUT_NDI)
+    target_sources(ISFLabEngine PRIVATE src/engine/output/OutputNetwork.cpp)
+endif()
+target_link_libraries(ISFLabEngine PRIVATE pxs-av::core)
 # Shared Pixel Stereo code (SliderField, ColorPicker), pinned as a submodule
 set(PXS_BUILD_TESTS OFF)
 add_subdirectory(third_party/pxs-qt pxs EXCLUDE_FROM_ALL)
-target_link_libraries(ISFLab PRIVATE ISFLabEngine Qt6::Widgets Qt6::OpenGLWidgets Qt6::Multimedia pxs::theme pxs::widgets)
+target_link_libraries(ISFLab PRIVATE ISFLabEngine Qt6::Widgets Qt6::Multimedia pxs::theme pxs::widgets)
 target_compile_definitions(ISFLab PRIVATE ISFLAB_VERSION="${ISFLAB_DISPLAY_VERSION}")
 if(MSVC)
     target_compile_options(ISFLab PRIVATE /utf-8)
@@ -220,11 +227,11 @@ if(APPLE)
     if(TARGET Qt6::QDarwinMicrophonePermissionPlugin)
         qt_import_plugins(ISFLab INCLUDE Qt6::QDarwinMicrophonePermissionPlugin)
     endif()
-    target_sources(ISFLab PRIVATE src/app/MacApplicationIcon.mm ${demo_shaders} third_party/syphon/License.txt assets/ISFLab.icns ${madmapper_resources})
+    target_sources(ISFLab PRIVATE src/app/MacApplicationIcon.mm ${demo_shaders} third_party/pxs-av/third_party/syphon/License.txt assets/ISFLab.icns ${madmapper_resources})
     set_source_files_properties(${madmapper_resources} PROPERTIES MACOSX_PACKAGE_LOCATION "Resources/madmapper")
     target_link_libraries(ISFLab PRIVATE "-framework AppKit")
     set_source_files_properties(assets/ISFLab.icns PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
-    set_source_files_properties(third_party/syphon/License.txt PROPERTIES MACOSX_PACKAGE_LOCATION "Resources/licenses")
+    set_source_files_properties(third_party/pxs-av/third_party/syphon/License.txt PROPERTIES MACOSX_PACKAGE_LOCATION "Resources/licenses")
     set_source_files_properties(${demo_shaders} PROPERTIES MACOSX_PACKAGE_LOCATION "Resources/examples")
 else()
     add_custom_command(TARGET ISFLab POST_BUILD
@@ -234,7 +241,7 @@ else()
 endif()
 
 # isflab-thumbnail: the still of a shader that file browsers show (Quick Look, Explorer, freedesktop thumbnailers),
-# rendered in a process of its own. Qt GUI and OpenGL only. WIN32: Explorer starts it without a console window.
+# rendered in a process of its own. Qt GUI only. WIN32: Explorer starts it without a console window.
 include(GNUInstallDirs)
 qt_add_executable(isflab-thumbnail WIN32 src/thumbnail/main.cpp)
 target_link_libraries(isflab-thumbnail PRIVATE ISFLabEngine)
@@ -321,7 +328,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 install(TARGETS ISFLab BUNDLE DESTINATION . RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 if(WIN32)
-    install(FILES third_party/spout/LICENSE DESTINATION licenses RENAME Spout.txt)
+    install(FILES third_party/pxs-av/third_party/spout2/LICENSE DESTINATION licenses RENAME Spout.txt)
 endif()
 if(NOT APPLE)
     install(FILES ${demo_shaders} DESTINATION examples)
@@ -363,7 +370,7 @@ if(BUILD_TESTING)
     if(ISFLAB_OUTPUT_OMT)
         # With the real libomt: skipped (77) when the library or its discovery service is not installed
         add_executable(ISFLabOmtTest tests/OmtTest.cpp)
-        target_link_libraries(ISFLabOmtTest PRIVATE ISFLabEngine)
+        target_link_libraries(ISFLabOmtTest PRIVATE ISFLabEngine pxs-av::omt)
         add_test(NAME omt COMMAND ISFLabOmtTest)
         set_tests_properties(omt PROPERTIES TIMEOUT 30 SKIP_RETURN_CODE 77)
     endif()
@@ -386,22 +393,22 @@ if(BUILD_TESTING)
     set_tests_properties(mediabin PROPERTIES TIMEOUT 60)
 endif()
 
-option(ISFLAB_TEST_OPENGL "Run the preview test in a graphical session" OFF)
-if(BUILD_TESTING AND ISFLAB_TEST_OPENGL)
+option(ISFLAB_TEST_GPU "Run the preview and Syphon tests in a graphical session" OFF)
+if(BUILD_TESTING AND ISFLAB_TEST_GPU)
     add_executable(ISFLabPreviewTest tests/PreviewTest.cpp src/app/ShaderPreview.cpp)
     target_include_directories(ISFLabPreviewTest PRIVATE src/app)
     target_compile_definitions(ISFLabPreviewTest PRIVATE ISFLAB_EXAMPLES="${CMAKE_CURRENT_SOURCE_DIR}/examples")
-    target_link_libraries(ISFLabPreviewTest PRIVATE ISFLabEngine Qt6::Widgets Qt6::OpenGLWidgets Qt6::Multimedia)
+    target_link_libraries(ISFLabPreviewTest PRIVATE ISFLabEngine Qt6::Widgets Qt6::Multimedia)
     add_test(NAME preview COMMAND ISFLabPreviewTest)
     set_tests_properties(preview PROPERTIES TIMEOUT 15 SKIP_RETURN_CODE 77)
 endif()
 
-if(APPLE AND BUILD_TESTING AND ISFLAB_TEST_OPENGL)
+if(APPLE AND BUILD_TESTING AND ISFLAB_TEST_GPU)
     add_executable(ISFLabSyphonTest MACOSX_BUNDLE tests/SyphonTest.mm)
     set_target_properties(ISFLabSyphonTest PROPERTIES AUTOMOC OFF OBJCXX_STANDARD 17
         MACOSX_BUNDLE_GUI_IDENTIFIER "studio.pixelstereo.isflab.syphon-test")
     set_source_files_properties(tests/SyphonTest.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
-    target_link_libraries(ISFLabSyphonTest PRIVATE Qt6::Widgets Qt6::OpenGLWidgets ISFLabEngine)
+    target_link_libraries(ISFLabSyphonTest PRIVATE Qt6::Widgets ISFLabEngine pxs-av::syphon "-framework Metal")
     add_test(NAME syphon COMMAND "$<TARGET_FILE:ISFLabSyphonTest>" --automated)
     set_tests_properties(syphon PROPERTIES TIMEOUT 15 SKIP_RETURN_CODE 77)
 endif()

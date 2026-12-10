@@ -2,23 +2,19 @@
 #include "LiveInput.h"
 #include "MaterialGenerators.h"
 #include "OutputManager.h"
+#include "RhiSupport.h"
 #include <QElapsedTimer>
 #include <QHash>
 #include <QImage>
 #include <QJsonObject>
 #include <QJsonArray>
 #include <QSet>
-#include <QOpenGLFunctions>
 #include <QObject>
 #include <QVariant>
 #include <memory>
 #include <map>
 #include <vector>
 #include <utility>
-
-class QOpenGLShaderProgram;
-class QOpenGLTexture;
-class QOpenGLFramebufferObject;
 
 // Stage names carried by ShaderEngine::glslDiagnostic. The UI compares against these, never literals.
 namespace DiagnosticStage {
@@ -31,19 +27,22 @@ inline const QString MaterialWarning = QStringLiteral("Material warning");
 inline const QString PreviewError = QStringLiteral("Preview error"); // set by the UI from a status message
 }
 
-class ShaderEngine : public QObject, protected QOpenGLFunctions {
+// Renders an ISF shader through QRhi (Metal, Direct3D 11, or OpenGL on Linux) into a picture of its own, which is
+// then drawn on the screen and shared with the video outputs. The picture's first row is its bottom (RhiSupport.h).
+class ShaderEngine : public QObject {
     Q_OBJECT
 public:
     ShaderEngine();
     ~ShaderEngine() override;
-    // The OpenGL version every context that renders shaders asks for; call before the QGuiApplication exists.
-    static void configureDefaultFormat();
-
-    // The caller owns the GL context and keeps it current for initialization,
-    // rendering, cleanup, and changes that may release a live input.
-    void initialize();
+    // The caller owns the QRhi and its thread: initialize(), render(), release() and changes that may release a
+    // live input happen there.
+    void initialize(QRhi *rhi);
     void release();
-    void render(GLuint framebuffer, const QSize &viewportSize);
+    // Records one frame in `cb`, outside any pass: the picture, then, with a `screen`, the picture fitted on it.
+    void render(QRhiCommandBuffer *cb, const QSize &viewportSize, QRhiRenderTarget *screen = nullptr);
+    // One frame of its own (thumbnails, checks, tests): the picture, top row first; null when nothing could be drawn.
+    QImage renderImage(const QSize &size);
+    QRhiTexture *picture() const { return output ? output->texture.get() : nullptr; }
     struct AudioFrame {
         QList<QList<float>> wave, spectrum;
     };
@@ -76,16 +75,16 @@ signals:
     void timeChanged(double time);
 private:
     struct ShaderInput;
-    void renderShaderInputs(GLuint framebuffer, const QSize &viewportSize);
-    void compile();
+    struct Program;
+    void renderShaderInputs(QRhiCommandBuffer *cb);
+    bool renderPicture(QRhiCommandBuffer *cb, const QSize &viewportSize, QRhiResourceUpdateBatch *&updates);
+    void compile(QRhiResourceUpdateBatch *updates);
     void reportCompiled();
     void reportError(const QString &message);
-    void updateVideoInput(GLuint framebuffer);
-    bool createTextures();
-    void uploadAudioTextures(int textureLimit);
-    // Location of a uniform in the current program, looked up once per compile.
-    int uniform(const QByteArray &name);
-    QHash<QByteArray, int> uniformLocations;
+    void updateVideoInput(QRhiResourceUpdateBatch *updates);
+    bool createTextures(QRhiResourceUpdateBatch *updates);
+    void uploadAudioTextures(int textureLimit, QRhiResourceUpdateBatch *updates);
+    bool ensurePicture(const QSize &size);
     QByteArray source;
     QJsonObject header;
     QString path;
@@ -93,20 +92,34 @@ private:
     QHash<QString, QImage> images;
     std::map<QString, std::unique_ptr<ShaderInput>> shaderInputs;
     QHash<QString, QString> types;
-    std::unique_ptr<QOpenGLShaderProgram> program;
-    std::vector<std::pair<QString, std::unique_ptr<QOpenGLTexture>>> textures;
+    QRhi *rhi = nullptr;
+    std::unique_ptr<Program> program;
+    struct Texture {
+        QString name;
+        std::unique_ptr<QRhiTexture> texture; // null: an audio input not uploaded yet
+        bool repeat = false;
+    };
+    std::vector<Texture> textures;
     struct RenderPass {
         QString target;
         bool persistent = false;
         bool floatingPoint = false;
         QJsonValue width, height;
-        std::unique_ptr<QOpenGLFramebufferObject> read, write;
+        std::unique_ptr<RhiTarget> read, write;
+        std::unique_ptr<QRhiBuffer> uniforms;
+        std::unique_ptr<QRhiShaderResourceBindings> bindings;
+        std::unique_ptr<QRhiGraphicsPipeline> pipeline;
+        QVector<quint64> bound; // the textures the bindings show
     };
     std::vector<RenderPass> renderPasses;
+    std::unique_ptr<RhiTarget> output;
+    std::unique_ptr<QRhiBuffer> vertices;
+    bool verticesUploaded = false;
+    std::unique_ptr<QRhiSampler> clampSampler, repeatSampler;
+    Blitter screenBlit, inputBlit;
+    std::unique_ptr<QRhiTexture> unfiltered; // the filter's input shown as it is
     QSize fixedRenderSize;
-    std::unique_ptr<QOpenGLFramebufferObject> fixedOutput;
     bool fixedOutputError = false;
-    bool outputTargetFailed = false;
     OutputManager outputManager;
     QString bufferError;
     bool resetHistory = true;
@@ -128,5 +141,4 @@ private:
     std::shared_ptr<const AudioFrame> audioFrame, uploadedAudio;
     QHash<QString, QJsonArray> materialChoices;
     QSet<QString> materialDefines;
-    GLuint vbo = 0, vao = 0;
 };

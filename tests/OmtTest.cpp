@@ -2,13 +2,11 @@
 // a picture sent by the output is received by an OMT receiver of the same process, upright. With --bench, also prints
 // the time the conversion and the VMX encoding take per picture at 720p and 1080p.
 #include "OutputManager.h"
+#include <pxs/av/omt.h>
 #include <QCoreApplication>
 #include <QElapsedTimer>
-#include <QLibrary>
 #include <QThread>
 #include <QUuid>
-#include <cstddef>
-#include <cstring>
 #include <ctime>
 #ifdef Q_OS_WIN
 #include <windows.h>
@@ -16,24 +14,6 @@
 #include <iostream>
 
 namespace {
-struct Frame { // OMTMediaFrame (libomt.h)
-    int Type;
-    int64_t Timestamp;
-    int Codec;
-    int Width, Height, Stride;
-    int Flags;
-    int FrameRateN, FrameRateD;
-    float AspectRatio;
-    int ColorSpace;
-    int SampleRate, Channels, SamplesPerChannel;
-    void *Data;
-    int DataLength;
-    void *CompressedData;
-    int CompressedLength;
-    void *FrameMetadata;
-    int FrameMetadataLength;
-};
-
 double processCpuSeconds() { // all threads
 #ifdef Q_OS_WIN
     FILETIME created, exited, kernel, user;
@@ -70,7 +50,7 @@ int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     const bool bench = app.arguments().contains("--bench");
     OutputSettings settings;
-    settings.name = "ISFLab test " + QUuid::createUuid().toString(QUuid::WithoutBraces);
+    settings.name = "ISFLab test " + QUuid::createUuid().toString(QUuid::WithoutBraces).left(8); // libomt cuts long names
     auto output = createOmtOutput();
     QString error;
     if (!output || !output->start(settings, QSize(640, 360), &error)) {
@@ -95,52 +75,33 @@ int main(int argc, char **argv) {
         }
         return 0;
     }
-    // The receiving side, through the library's C interface
-    QLibrary omt;
-    for (const QString &dir : {qEnvironmentVariable("OMT_LIBRARY_DIR"), QStringLiteral("/usr/local/lib"), QStringLiteral("/opt/homebrew/lib")}) {
-#ifdef Q_OS_WIN
-        omt.setFileName(dir + "/libomt.dll");
-#elif defined(Q_OS_MACOS)
-        omt.setFileName(dir + "/libomt.dylib");
-#else
-        omt.setFileName(dir + "/libomt.so");
-#endif
-        if (omt.load()) break;
-    }
-    using Discover = char **(*)(int *);
-    using Create = void *(*)(const char *, int, int, int);
-    using Receive = Frame *(*)(void *, int, int);
-    using Destroy = void (*)(void *);
-    auto discover = reinterpret_cast<Discover>(omt.resolve("omt_discovery_getaddresses"));
-    auto create = reinterpret_cast<Create>(omt.resolve("omt_receive_create"));
-    auto receive = reinterpret_cast<Receive>(omt.resolve("omt_receive"));
-    auto destroy = reinterpret_cast<Destroy>(omt.resolve("omt_receive_destroy"));
-    if (!discover || !create || !receive || !destroy) return 77;
+    // The receiving side
+    auto finder = pxs::av::omt::createFinder();
+    if (!finder) return 77;
     CpuFrame sent = picture(640, 360, 0);
-    void *receiver = nullptr;
+    std::unique_ptr<pxs::av::VideoReceiver> receiver;
     QElapsedTimer wait;
     wait.start();
     while (wait.elapsed() < 10000) {
         output->send(sent);
         if (!receiver) {
-            int count = 0;
-            char **addresses = discover(&count);
-            for (int i = 0; addresses && i < count; ++i)
-                if (QString::fromUtf8(addresses[i]).contains(settings.name)) {
-                    receiver = create(addresses[i], 2 /* video */, 2 /* BGRA */, 0);
+            for (const pxs::av::Source &source : finder->sources())
+                if (QString::fromStdString(source.id).contains(settings.name)) {
+                    receiver = pxs::av::omt::createReceiver(source.id);
                     break;
                 }
-        } else if (Frame *frame = receive(receiver, 2, 200)) {
-            if (frame->Width != 640 || frame->Height != 360) { std::cerr << "wrong size\n"; return 1; }
-            const auto *pixels = static_cast<const uint8_t *>(frame->Data);
-            const auto *top = pixels + size_t(frame->Stride) * 4 + 4 * 10, *bottom = pixels + size_t(frame->Stride) * (frame->Height - 5) + 4 * 10;
+        } else if (const pxs::av::VideoFrame *frame = receiver->capture(200)) {
+            if (frame->width != 640 || frame->height != 360) { std::cerr << "wrong size\n"; return 1; }
+            const auto *pixels = frame->data;
+            const auto *top = pixels + size_t(frame->stride) * 4 + 4 * 10,
+                       *bottom = pixels + size_t(frame->stride) * (frame->height - 5) + 4 * 10;
             // BGRA, top row first: red above blue (the codec may be lossy)
-            if (!pixels || top[2] < 150 || top[0] > 100 || bottom[0] < 150 || bottom[2] > 100) {
+            if ((frame->format != pxs::av::PixelFormat::Bgra && frame->format != pxs::av::PixelFormat::Bgrx)
+                || top[2] < 150 || top[0] > 100 || bottom[0] < 150 || bottom[2] > 100) {
                 std::cerr << "the received picture is not upright\n";
                 return 1;
             }
-            std::cout << "received " << frame->Width << "x" << frame->Height << " codec " << std::hex << frame->Codec << "\n";
-            destroy(receiver);
+            std::cout << "received " << frame->width << "x" << frame->height << "\n";
             return 0;
         }
         QThread::msleep(30);

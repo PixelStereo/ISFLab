@@ -1,12 +1,11 @@
 // isflab-thumbnail: the still of an ISF shader that file browsers show.
 //     isflab-thumbnail <shader> <output.png> [maxSize]
 // writes a PNG no larger than maxSize (256 by default). The Explorer thumbnail provider (Windows) and the freedesktop
-// thumbnailer (Linux) run it in a process of its own, because a shader can crash or hang the OpenGL driver. It needs
-// Qt GUI and OpenGL only, not the widgets of the application. (Quick Look extensions may not start processes: they
+// thumbnailer (Linux) run it in a process of its own, because a shader can crash or hang the graphics driver. It needs
+// Qt GUI only, not the widgets of the application. (Quick Look extensions may not start processes: they
 // render with ShaderThumbnail themselves, see src/quicklook.)
 // Exit status: 0 written, 1 unreadable shader or unwritable output, 2 not an ISF shader (the file browser keeps its
-// own icon), 3 timed out. A shader that does not render, or a system without OpenGL, gets a card with its name.
-#include "ShaderEngine.h"
+// own icon), 3 timed out. A shader that does not render, or a system without a usable GPU, gets a card with its name.
 #include "ShaderThumbnail.h"
 #include <QGuiApplication>
 #include <chrono>
@@ -27,7 +26,6 @@ int main(int argc, char **argv) {
         qEnvironmentVariableIsEmpty("WAYLAND_DISPLAY"))
         qputenv("QT_QPA_PLATFORM", "offscreen");
 #endif
-    ShaderEngine::configureDefaultFormat(); // same GLSL version as the preview
     QGuiApplication app(argc, argv);
     const auto arguments = app.arguments();
     if (arguments.size() < 3) {

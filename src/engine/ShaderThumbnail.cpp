@@ -4,9 +4,6 @@
 #include <QFileInfo>
 #include <QFont>
 #include <QLinearGradient>
-#include <QOffscreenSurface>
-#include <QOpenGLContext>
-#include <QOpenGLFramebufferObject>
 #include <QPainter>
 
 namespace {
@@ -28,13 +25,8 @@ QImage render(const QByteArray &source, const QJsonObject &header, const QString
         if (error) *error = message;
         return QImage();
     };
-    QOpenGLContext context;
-    context.setFormat(QSurfaceFormat::defaultFormat());
-    if (!context.create()) return fail("Cannot create an OpenGL context.");
-    QOffscreenSurface surface;
-    surface.setFormat(context.format());
-    surface.create();
-    if (!surface.isValid() || !context.makeCurrent(&surface)) return fail("Cannot use an offscreen OpenGL surface.");
+    OffscreenRhi device;
+    if (!device.rhi()) return fail("Cannot use the graphics system.");
 
     const QSize size = renderSize(maxSize);
     QImage image;
@@ -46,24 +38,18 @@ QImage render(const QByteArray &source, const QJsonObject &header, const QString
             status = message;
             compiled = ok;
         });
-        engine.initialize();
-        QOpenGLFramebufferObject target(size);
-        if (target.isValid()) {
-            engine.load(source, header, path);
-            if (ISFScanner::classify(header) == ISFType::Transition) engine.setValue("progress", 0.5);
-            // Many generators start black or empty: show them a moment later. Time stands still while paused,
-            // and the frames before the last one fill persistent buffers (feedback, trails).
-            engine.seek(1.5);
-            engine.setPlaying(false);
-            engine.render(target.handle(), size); // compiles, and reports through status()
-            for (int frame = 1; frame < 8 && compiled; ++frame) engine.render(target.handle(), size);
-            if (compiled) image = target.toImage().convertToFormat(QImage::Format_RGB32);
-        } else {
-            status = "Cannot allocate an offscreen buffer.";
-        }
+        engine.initialize(device.rhi());
+        engine.load(source, header, path);
+        if (ISFScanner::classify(header) == ISFType::Transition) engine.setValue("progress", 0.5);
+        // Many generators start black or empty: show them a moment later. Time stands still while paused,
+        // and the frames before the last one fill persistent buffers (feedback, trails).
+        engine.seek(1.5);
+        engine.setPlaying(false);
+        image = engine.renderImage(size); // compiles, and reports through status()
+        for (int frame = 1; frame < 8 && compiled; ++frame) image = engine.renderImage(size);
+        image = compiled ? image.convertToFormat(QImage::Format_RGB32) : QImage();
         engine.release();
     }
-    context.doneCurrent();
     if (image.isNull()) return fail(status.isEmpty() ? QString("The shader did not render.") : status);
     return fitted(image, maxSize);
 }

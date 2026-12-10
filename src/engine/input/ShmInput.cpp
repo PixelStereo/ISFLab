@@ -38,7 +38,7 @@ public:
     }
     QString error() const override { return problem; }
 
-    QImage frame(unsigned int) override {
+    QImage frame() override {
         if (!pipeline || !sink || !problem.isEmpty()) return {};
         auto *bus = gst_element_get_bus(pipeline);
         if (auto *message = gst_bus_pop_filtered(bus, GST_MESSAGE_ERROR)) {
@@ -69,6 +69,6 @@ private:
 };
 }
 
-std::unique_ptr<LiveInput> createLiveInput(const QString &sender, QSize dimensions) {
+std::unique_ptr<LiveInput> createShareInput(const QString &sender, QSize dimensions) {
     return std::make_unique<ShmInput>(sender, dimensions);
 }

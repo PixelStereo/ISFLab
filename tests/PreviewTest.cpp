@@ -11,7 +11,6 @@
 #include <vector>
 
 int main(int argc, char **argv) {
-    ShaderPreview::configureDefaultFormat();
     QApplication app(argc, argv);
     if (!app.primaryScreen()) return 77;
     ShaderPreview preview;
@@ -194,17 +193,15 @@ int main(int argc, char **argv) {
         std::mutex tapLock;
         std::vector<CpuFrame> taps;
         preview.grabFramebuffer();
-        preview.makeCurrent();
         preview.engineOutputs().setTestOutput(std::shared_ptr<CpuOutput>(createTapOutput([&](const CpuFrame &frame) {
             std::lock_guard guard(tapLock);
             taps.push_back(frame);
         })));
-        preview.doneCurrent();
         for (int i = 0; i < 6; ++i) {
             const auto frame = preview.grabFramebuffer(); // the screen keeps showing the picture, upright
             const auto top = frame.pixelColor(frame.width() / 2, 2), bottom = frame.pixelColor(frame.width() / 2, frame.height() - 3);
             if (top.red() < 250 || top.blue() > 5 || bottom.blue() < 250 || bottom.red() > 5)
-                qFatal("The preview changed while an output was enabled (a pixel buffer left bound?)");
+                qFatal("The preview changed while an output was enabled ");
             QThread::msleep(20);
         }
         QThread::msleep(200);
@@ -216,13 +213,11 @@ int main(int argc, char **argv) {
             if (frame.rgba.size() != stride * size_t(frame.height) || frame.width < 100)
                 qFatal("The output's picture has the wrong size");
             const uint8_t *bottomRow = frame.rgba.data() + stride * 2, *topRow = frame.rgba.data() + stride * size_t(frame.height - 3);
-            // OpenGL's order: the bottom row first
+            // The textures' order: the bottom row first
             if (bottomRow[2] < 250 || bottomRow[0] > 5 || topRow[0] < 250 || topRow[2] > 5)
                 qFatal("The output's picture is not the rendered one (orientation or channels)");
         }
-        preview.makeCurrent();
         preview.engineOutputs().setTestOutput(nullptr);
-        preview.doneCurrent();
         const auto after = preview.grabFramebuffer();
         if (after.pixelColor(after.width() / 2, 2).red() < 250) qFatal("The preview broke after the output stopped");
         // The batch checker reports the same results as the preview, while the preview keeps working.

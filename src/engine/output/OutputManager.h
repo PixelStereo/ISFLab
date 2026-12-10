@@ -1,5 +1,6 @@
 #pragma once
 #include "CpuSendThread.h"
+#include "RhiSupport.h"
 #include "VideoOutput.h"
 #include <QElapsedTimer>
 #include <QObject>
@@ -7,8 +8,8 @@
 #include <memory>
 #include <optional>
 
-// The outputs the user asked for, and the objects that serve them while a GL context exists.
-// Everything here runs in the render thread with the GL context current, except the CPU outputs' send() (their thread).
+// The outputs the user asked for, and the objects that serve them while a QRhi exists.
+// Everything here runs in the render thread, except the CPU outputs' send() (their thread).
 // Nothing is allocated, read back or sent while no output is enabled: active() is the only cost then.
 class OutputManager : public QObject {
     Q_OBJECT
@@ -31,9 +32,9 @@ public:
     bool active() const { return anyWanted; }
     State state(OutputKind kind) const { return states[int(kind)]; }
 
-    // The picture just rendered into `framebuffer` (its texture `texture`, `size`), once per frame.
-    void publish(unsigned framebuffer, unsigned texture, const QSize &size, unsigned hostFramebuffer);
-    // The GL context is going away: the outputs asked for are kept and start again at the next publish().
+    // The picture just rendered (RGBA8, its bottom row first), once per frame, recorded in `cb` outside any pass.
+    void publish(QRhi *rhi, QRhiCommandBuffer *cb, QRhiTexture *picture);
+    // The QRhi is going away: the outputs asked for are kept and start again at the next publish().
     void release();
     // Frames the send thread has not been able to send in time
     uint64_t droppedFrames() const { return dropped + (thread ? thread->dropped() : 0); }
@@ -45,7 +46,8 @@ private:
     void setState(OutputKind kind, State::Level level, const QString &text, int receivers = -1);
     void stopCpu();
     void startCpu(const QSize &size);
-    void readBack(unsigned framebuffer, const QSize &size);
+    void readBack(QRhiCommandBuffer *cb, QRhiTexture *picture);
+    void publishShared(OutputKind kind, QRhiCommandBuffer *cb, QRhiTexture *picture);
     void releaseBuffers();
     void refreshState(OutputKind kind, const QString &text);
 
@@ -61,12 +63,20 @@ private:
     std::unique_ptr<CpuSendThread> thread;
     uint64_t dropped = 0;
     QSize cpuSize;
-    // Asynchronous read-back: the picture is read into a pixel buffer, mapped two frames later (no stall)
-    static constexpr int kBuffers = 3;
-    unsigned pixelBuffers[kBuffers]{};
-    QSize bufferSize;
-    int readIndex = 0;
-    int64_t framesRead = 0;
+    // The copy a shared output maps: BGRA, in the row order it expects
+    struct Shared {
+        RhiTarget target;
+        Blitter blit;
+    };
+    std::array<std::unique_ptr<Shared>, OutputKindCount> shared;
+    // Asynchronous read-back: each picture arrives a few frames later (no stall)
+    struct Readback {
+        QRhiReadbackResult result;
+        bool busy = false;
+        int64_t timestamp100ns = 0;
+    };
+    std::array<Readback, 3> readbacks;
+    QRhi *rhi = nullptr;
     QElapsedTimer clock;
     unsigned counter = 0;
 };

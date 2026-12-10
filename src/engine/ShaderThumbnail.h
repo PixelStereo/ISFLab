@@ -9,10 +9,10 @@
 namespace ShaderThumbnail {
 // Renders one frame, 16:9, at least 640 pixels wide (scaled down to maxSize afterwards): FX shaders filter the test
 // card, transitions show the BEFORE and AFTER cards halfway, generators are taken a moment after they start.
-// Returns a null image and the reason when OpenGL is unavailable or the shader does not render.
+// Returns a null image and the reason when no GPU is usable or the shader does not render.
 QImage render(const QByteArray &source, const QJsonObject &header, const QString &path, int maxSize,
               QString *error = nullptr);
-// A card drawn without OpenGL: the shader's name and type, for when render() fails.
+// A card drawn without the GPU: the shader's name and type, for when render() fails.
 QImage card(const QString &name, ISFType type, int maxSize);
 enum class Outcome { Rendered, Card, Unreadable, NotShader };
 // The thumbnail of a shader file: render(), or card() when it does not render (problem then says why). Returns a null

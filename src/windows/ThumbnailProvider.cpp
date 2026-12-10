@@ -1,6 +1,6 @@
 // Explorer thumbnails of ISF shaders (.fs, .isf): a COM thumbnail provider that Explorer loads in its isolated
 // thumbnail process. It copies the shader it is given (as a stream) to a temporary folder, under its own name, and runs
-// isflab-thumbnail.exe from its own folder on it: a shader may crash or hang the OpenGL driver, and Qt stays out of
+// isflab-thumbnail.exe from its own folder on it: a shader may crash or hang the graphics driver, and Qt stays out of
 // Explorer. A file that is not an ISF shader keeps Explorer's own icon.
 // ISFLab registers it for the current user when it starts (DllRegisterServer, HKEY_CURRENT_USER).
 #include <windows.h>

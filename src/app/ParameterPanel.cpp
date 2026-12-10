@@ -30,7 +30,7 @@
 #include <limits>
 
 namespace {
-// Asks for a Syphon or Spout sender (macOS, Windows) or a GStreamer shared memory socket (Linux).
+// Asks for a Syphon, Spout, NDI or OMT source (macOS, Windows) or a GStreamer shared memory socket (Linux).
 std::unique_ptr<LiveInput> chooseLiveInput(QWidget *parent, const QString &liveName) {
     QString sender;
     QSize size;

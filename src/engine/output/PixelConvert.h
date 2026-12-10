@@ -1,7 +1,7 @@
 #pragma once
 #include <cstdint>
 
-// Conversions of a picture read back from OpenGL (RGBA, bottom row first) to what the outputs send.
+// Conversions of a picture read back from the GPU (RGBA, bottom row first) to what the outputs send.
 // Run in the send thread, into a buffer the caller keeps between frames.
 namespace PixelConvert {
 // BGRA, rows top to bottom (OMT)

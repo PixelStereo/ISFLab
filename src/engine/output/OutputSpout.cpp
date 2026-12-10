@@ -1,27 +1,30 @@
-// Spout output (Windows): the render's texture is shared through the Spout SDK's OpenGL/Direct3D interop (a shared
-// texture other applications open). No read-back. Used with the GL context current.
+// Spout output (Windows): the picture's Direct3D 11 texture is copied on the GPU into the sender's shared texture, never
+// read back. The sender is pxs-av's.
 #include "VideoOutput.h"
-#include <SpoutSender.h>
+#include <pxs/av/spout.h>
+#include <rhi/qrhi.h>
 
 namespace {
 class SpoutOutput final : public GpuOutput {
 public:
-    ~SpoutOutput() override { sender.ReleaseSender(); }
-    bool start(const OutputSettings &settings, QString *) override {
-        name = settings.name.toUtf8();
-        sender.SetSenderName(name.constData());
-        return true; // the sender is created with the first texture
+    bool start(const OutputSettings &settings, QRhi *rhi, QString *error) override {
+        if (rhi->backend() != QRhi::D3D11) {
+            if (error) *error = "Spout needs the Direct3D 11 renderer.";
+            return false;
+        }
+        const auto *native = static_cast<const QRhiD3D11NativeHandles *>(rhi->nativeHandles());
+        std::string why;
+        sender = pxs::av::spout::createSender(native->dev, settings.name.toStdString(), &why);
+        if (!sender && error) *error = QString::fromStdString(why);
+        return sender != nullptr;
     }
-    void publish(const GpuFrame &frame) override {
-        // GL's first row is the bottom, Direct3D's the top: invert. The host framebuffer is bound again afterwards,
-        // otherwise Spout would leave the widget's framebuffer unbound.
-        sent = sender.SendTexture(frame.texture, GL_TEXTURE_2D, unsigned(frame.size.width()),
-                                  unsigned(frame.size.height()), true, frame.hostFramebuffer);
+    void publish(QRhiCommandBuffer *cb, QRhiTexture *picture) override {
+        cb->beginExternal();
+        sender->send(reinterpret_cast<void *>(picture->nativeTexture().object));
+        cb->endExternal();
     }
 private:
-    SpoutSender sender;
-    QByteArray name;
-    bool sent = false;
+    std::unique_ptr<pxs::av::spout::Sender> sender;
 };
 }
 

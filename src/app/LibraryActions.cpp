@@ -218,7 +218,7 @@ void LibraryActions::checkShaders(const QStringList &paths) {
     int checked = 0, crashes = 0;
     bool cancelled = false;
     QString failure;
-    // Each worker process checks the remaining shaders. When the OpenGL driver crashes on one, that
+    // Each worker process checks the remaining shaders. When the graphics driver crashes on one, that
     // shader goes to ERR and a new worker resumes after it.
     QStringList remaining = targets;
     while (!remaining.isEmpty() && !cancelled && failure.isEmpty()) {
@@ -266,7 +266,7 @@ void LibraryActions::checkShaders(const QStringList &paths) {
         }
         if (cancelled || !failure.isEmpty()) break;
         if (current >= 0) {
-            errors.insert(remaining.at(current), "The OpenGL driver crashed while compiling this shader. "
+            errors.insert(remaining.at(current), "The graphics driver crashed while compiling this shader. "
                                                  "Selecting it would close ISFLab.");
             ++crashes;
             progress.setValue(++checked);
@@ -285,7 +285,7 @@ void LibraryActions::checkShaders(const QStringList &paths) {
     QMessageBox result(errors.isEmpty() ? QMessageBox::Information : QMessageBox::Warning, title,
                        QString("%1 shader(s) checked · %2 in error · %3 skipped (invalid header or Non-ISF).")
                            .arg(checked).arg(errors.size()).arg(skipped) +
-                           (crashes ? QString("\n%1 shader(s) crashed the OpenGL driver.").arg(crashes) : QString()) +
+                           (crashes ? QString("\n%1 shader(s) crashed the graphics driver.").arg(crashes) : QString()) +
                            (cancelled ? QString("\nCheck cancelled: the remaining shaders keep their state.") : QString()),
                        QMessageBox::Ok, window);
     QStringList details;

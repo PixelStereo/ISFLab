@@ -6,8 +6,8 @@
 A desktop app by **Pixel Stereo** for macOS, Windows and Linux.
 
 - **Browse** generators, filters and transitions by name, type or category, and make your own collections with tags (right-click a shader, Tags).
-- **Preview** filters with an animated test card and transitions with looping **BEFORE / AFTER** cards. Use your own images, ISF generators or live feeds via Syphon, Spout or GStreamer shared memory.
-- **Share** the preview with other software from the **Output** menu: Syphon (macOS), Spout (Windows), a virtual webcam through v4l2loopback (Linux) or OMT over the network (macOS, Windows, Linux, Raspberry Pi). See [Video outputs](#video-outputs).
+- **Preview** filters with an animated test card and transitions with looping **BEFORE / AFTER** cards. Use your own images, ISF generators or live feeds via Syphon, Spout, NDI®, OMT or GStreamer shared memory.
+- **Share** the preview with other software from the **Output** menu: Syphon (macOS), Spout (Windows), a virtual webcam through v4l2loopback (Linux), or NDI® or OMT over the network (macOS, Windows, Linux, Raspberry Pi). See [Video outputs](#video-outputs).
 - **Edit** GLSL alongside a visual editor for inputs and passes. Save your preview settings as shader defaults.
 - **Export** filtered shaders to a folder or ZIP with their vertex shaders, images and relative paths intact.
 
@@ -25,7 +25,9 @@ Starting with the next release, Windows x64 is distributed as a single installer
 
 Clone with `git clone --recurse-submodules https://github.com/PixelStereo/ISFLab.git`.
 
-Build with **Qt 6.5+** (Widgets, OpenGL, OpenGL Widgets and Multimedia), **CMake 3.21+** and a **C++17** compiler.
+Build with **Qt 6.7+** (Widgets, Multimedia and Shader Tools, with Qt's private headers), **CMake 3.21+** and a **C++17** compiler.
+
+ISFLab renders with Metal on macOS, Direct3D 11 on Windows and OpenGL on Linux, through Qt's QRhi. Shaders are translated to each at run time.
 
 ```sh
 ./build.sh
@@ -42,11 +44,12 @@ The rendered picture can be shared with other software. Every output is off unti
 | **Syphon** | macOS | The GPU texture is shared (a GPU-side copy, no read-back). |
 | **Spout** | Windows | The GPU texture is shared (a GPU-side copy, no read-back). |
 | **Virtual webcam** | Linux, Raspberry Pi | The picture is read back, converted to YUYV and written to a v4l2loopback device. Needs the module: `sudo modprobe v4l2loopback exclusive_caps=1 card_label=ISFLab` (`exclusive_caps=1` makes it visible to Chrome). The size cannot change while another application has the camera open. |
-| **OMT** | macOS, Windows, Linux, Raspberry Pi | The picture is read back and sent over the network ([Open Media Transport](https://github.com/openmediatransport), MIT license; the VMX codec runs on the CPU). `libomt` and `libvmx` are included in the downloads (built from source by the release workflow). When you build ISFLab yourself, run `python3 scripts/build_omt.py out` (needs the .NET 8 SDK and clang) and put them next to the application, in `OMT_LIBRARY_DIR` or in the system's library folder. On Linux it also needs the Avahi service. |
+| **NDI®** | macOS, Windows, Linux, Raspberry Pi | The picture is read back and sent over the network. The NDI runtime is not included: install it ([NDI Tools or the NDI Redistributable](https://ndi.video)). NDI® is a registered trademark of Vizrt NDI AB. |
+| **OMT** | macOS, Windows, Linux, Raspberry Pi | The picture is read back and sent over the network ([Open Media Transport](https://github.com/openmediatransport), MIT license; the VMX codec runs on the CPU). `libomt` and `libvmx` are included in the downloads (built from source by the release workflow). When you build ISFLab yourself, run `python3 third_party/pxs-av/scripts/build_omt.py out` (needs the .NET 8 SDK and clang) and put them next to the application, in `OMT_LIBRARY_DIR` or in the system's library folder. On Linux it also needs the Avahi service. |
 
-The read-back is asynchronous (three pixel buffers, mapped two frames later), allocated only while a read-back output is on and only again when the picture's size changes. Conversion and sending run in a thread of their own; a late output drops pictures instead of slowing the preview.
+The read-back is asynchronous (each picture arrives a few frames later), allocated only while a read-back output is on and only again when the picture's size changes. Conversion and sending run in a thread of their own; a late output drops pictures instead of slowing the preview.
 
-Each output can be left out of the build with `-DISFLAB_OUTPUT_SYPHON=OFF`, `-DISFLAB_OUTPUT_SPOUT=OFF`, `-DISFLAB_OUTPUT_V4L2=OFF` or `-DISFLAB_OUTPUT_OMT=OFF`. Preferences holds the output name, the virtual webcam device and the OMT quality.
+Each output can be left out of the build with `-DISFLAB_OUTPUT_SYPHON=OFF`, `-DISFLAB_OUTPUT_SPOUT=OFF`, `-DISFLAB_OUTPUT_V4L2=OFF`, `-DISFLAB_OUTPUT_OMT=OFF` or `-DISFLAB_OUTPUT_NDI=OFF` (the last two also remove the NDI and OMT sources). Preferences holds the output name, the virtual webcam device and the OMT quality.
 
 ## Shader thumbnails in the file browser
 

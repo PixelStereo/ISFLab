@@ -1,12 +1,8 @@
-[submodule "third_party/syphon"]
-	path = third_party/syphon
-	url = https://github.com/Syphon/Syphon-Framework.git
-	shallow = true
-[submodule "third_party/spout"]
-	path = third_party/spout
-	url = https://github.com/leadedge/Spout2.git
-	shallow = true
 [submodule "third_party/pxs-qt"]
 	path = third_party/pxs-qt
 	url = https://github.com/PixelStereo/pxs-qt.git
+	branch = main
+[submodule "third_party/pxs-av"]
+	path = third_party/pxs-av
+	url = https://github.com/PixelStereo/pxs-av.git
 	branch = main
