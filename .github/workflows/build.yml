@@ -238,8 +238,12 @@ jobs:
           pattern: ISFLab-*
           path: release
           merge-multiple: true
+      - id: submodules
+        uses: PixelStereo/pxs-core/.github/actions/submodule-notes@main
+        continue-on-error: true
       - name: Publish GitHub release
         env:
+          SUBMODULE_NOTES: ${{ steps.submodules.outputs.notes }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
@@ -254,7 +258,7 @@ jobs:
             flags=()
             if [[ "$RELEASE_TAG" == *-* ]]; then flags+=(--prerelease); fi
             gh release create "$RELEASE_TAG" "${flags[@]}" \
-              --verify-tag --generate-notes --title "ISFLab $RELEASE_TAG" "${assets[@]}"
+              --verify-tag --generate-notes --notes "$SUBMODULE_NOTES" --title "ISFLab $RELEASE_TAG" "${assets[@]}"
           fi
 
 
