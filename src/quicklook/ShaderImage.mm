@@ -32,7 +32,6 @@ bool ensureApplication() {
     QCoreApplication::setLibraryPaths({plugins});
     // Qt is a guest here: it must not take over NSApplication (menu bar, Dock icon).
     QCoreApplication::setAttribute(Qt::AA_PluginApplication);
-    ShaderEngine::configureDefaultFormat();
     static int argc = 1;
     static char name[] = "ISFLab Quick Look";
     static char *argv[] = {name, nullptr};

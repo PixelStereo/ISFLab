@@ -1,43 +1,37 @@
-// Syphon output (macOS): the render's texture is handed to a SyphonOpenGLServer, which copies it on the GPU into an
-// IOSurface other applications map. No read-back. The server belongs to the GL context that is current when it starts.
-#define GL_SILENCE_DEPRECATION
-#import <OpenGL/OpenGL.h>
-#import <OpenGL/gl.h>
-#import <Syphon/SyphonOpenGLServer.h>
+// Syphon output (macOS): the picture's Metal texture is copied on the GPU into the server's shared surface, never read
+// back. The server is pxs-av's.
 #include "VideoOutput.h"
+#include <pxs/av/syphon.h>
+#include <rhi/qrhi.h>
+#import <Metal/Metal.h>
 
 namespace {
 class SyphonOutput final : public GpuOutput {
 public:
-    ~SyphonOutput() override {
-        @autoreleasepool { [server stop]; server = nil; }
-    }
-    bool start(const OutputSettings &settings, QString *error) override {
-        @autoreleasepool {
-            const auto context = CGLGetCurrentContext();
-            if (context)
-                server = [[SyphonOpenGLServer alloc] initWithName:settings.name.toNSString() context:context options:nil];
-            if (!server) {
-                if (error) *error = QStringLiteral("The Syphon server could not start.");
-                return false;
-            }
+    bool start(const OutputSettings &settings, QRhi *rhi, QString *error) override {
+        if (rhi->backend() != QRhi::Metal) {
+            if (error) *error = "Syphon needs the Metal renderer.";
+            return false;
         }
-        return true;
+        const auto *native = static_cast<const QRhiMetalNativeHandles *>(rhi->nativeHandles());
+        std::string why;
+        server = pxs::av::syphon::createServer((__bridge void *)native->dev, settings.name.toStdString(), &why);
+        if (!server && error) *error = QString::fromStdString(why);
+        return server != nullptr;
     }
-    void publish(const GpuFrame &frame) override {
-        if (!server) return;
-        @autoreleasepool {
-            // Syphon takes the texture as OpenGL has it (its bottom row first): not flipped
-            [server publishFrameTexture:frame.texture textureTarget:GL_TEXTURE_2D
-                            imageRegion:NSMakeRect(0, 0, frame.size.width(), frame.size.height())
-                      textureDimensions:NSMakeSize(frame.size.width(), frame.size.height()) flipped:NO];
-            clients = server.hasClients ? 1 : 0;
+    void publish(QRhiCommandBuffer *cb, QRhiTexture *picture) override {
+        cb->beginExternal();
+        const auto *native = static_cast<const QRhiMetalCommandBufferNativeHandles *>(cb->nativeHandles());
+        id<MTLCommandBuffer> commands = (id<MTLCommandBuffer>)native->commandBuffer;
+        if (server->record((__bridge void *)commands, reinterpret_cast<void *>(picture->nativeTexture().object))) {
+            const std::shared_ptr<pxs::av::syphon::Server> shared = server; // kept until the frame is announced
+            [commands addCompletedHandler:^(id<MTLCommandBuffer>) { shared->publish(); }];
         }
+        cb->endExternal();
     }
-    int receivers() const override { return clients; }
+    int receivers() const override { return -1; } // Syphon only says whether there are any
 private:
-    SyphonOpenGLServer *server = nil;
-    int clients = 0;
+    std::shared_ptr<pxs::av::syphon::Server> server;
 };
 }
 

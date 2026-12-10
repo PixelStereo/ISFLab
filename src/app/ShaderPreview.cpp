@@ -15,7 +15,6 @@
 #include <array>
 #include <cmath>
 #include <complex>
-#include <QOpenGLContext>
 #include <QTimer>
 #include <QSurfaceFormat>
 
@@ -62,9 +61,7 @@ std::shared_ptr<ShaderEngine::AudioFrame> makeAudioFrame(QList<QList<float>> wav
 }
 }
 
-void ShaderPreview::configureDefaultFormat() { ShaderEngine::configureDefaultFormat(); }
-
-ShaderPreview::ShaderPreview(QWidget *parent) : QOpenGLWidget(parent) {
+ShaderPreview::ShaderPreview(QWidget *parent) : QRhiWidget(parent) {
     connect(&engine, &ShaderEngine::status, this, &ShaderPreview::status);
     connect(&engine, &ShaderEngine::glslDiagnostic, this, &ShaderPreview::glslDiagnostic);
     connect(&engine, &ShaderEngine::inputStatus, this, &ShaderPreview::inputStatus);
@@ -80,30 +77,28 @@ ShaderPreview::ShaderPreview(QWidget *parent) : QOpenGLWidget(parent) {
     timer->start(16);
 }
 
-ShaderPreview::~ShaderPreview() { releaseEngine(); }
+ShaderPreview::~ShaderPreview() { releaseResources(); }
 
-void ShaderPreview::releaseEngine() {
-    if (!contextCleanup) return;
-    disconnect(contextCleanup);
-    contextCleanup = {};
-    makeCurrent();
+void ShaderPreview::releaseResources() {
+    if (!engineRhi) return;
     engine.release();
-    doneCurrent();
+    engineRhi = nullptr;
 }
 
-void ShaderPreview::initializeGL() {
-    engine.initialize();
-    contextCleanup = connect(context(), &QOpenGLContext::aboutToBeDestroyed,
-                             this, &ShaderPreview::releaseEngine);
+void ShaderPreview::initialize(QRhiCommandBuffer *) {
+    if (engineRhi == rhi()) return; // called again after a resize
+    releaseResources();
+    engineRhi = rhi();
+    engine.initialize(engineRhi);
 }
 
-void ShaderPreview::paintGL() {
+void ShaderPreview::render(QRhiCommandBuffer *cb) {
     const auto size = renderSize();
     if (reportedRenderSize != size) {
         reportedRenderSize = size;
         emit renderSizeChanged(size);
     }
-    engine.render(defaultFramebufferObject(), viewportSize());
+    engine.render(cb, renderTarget()->pixelSize(), renderTarget());
 }
 
 QSize ShaderPreview::viewportSize() const {
@@ -297,35 +292,32 @@ void ShaderPreview::syncAudio() {
 
 // Engine changes may create or release GL resources: run them with the widget's context current,
 // then restart audio capture if the inputs changed and repaint.
-template <typename Change> void ShaderPreview::changeEngine(Change &&change) {
-    if (isValid()) makeCurrent();
-    change();
-    if (isValid()) doneCurrent();
-    syncAudio();
+void ShaderPreview::load(const QByteArray &source, const QJsonObject &header, const QString &path) {
+    engine.load(source, header, path);
     update();
 }
 
-void ShaderPreview::load(const QByteArray &source, const QJsonObject &header, const QString &path) {
-    changeEngine([&] { engine.load(source, header, path); });
-}
-
 void ShaderPreview::setLiveInput(std::unique_ptr<LiveInput> input) {
-    changeEngine([&] { engine.setLiveInput(std::move(input)); });
+    engine.setLiveInput(std::move(input));
+    update();
 }
 
 void ShaderPreview::useTestCard() { setLiveInput(nullptr); }
 
 void ShaderPreview::setShaderInput(const QString &name, const QByteArray &source,
                                   const QJsonObject &header, const QString &path) {
-    changeEngine([&] { engine.setShaderInput(name, source, header, path); });
+    engine.setShaderInput(name, source, header, path);
+    update();
 }
 
 void ShaderPreview::setImage(const QString &name, const QImage &image) {
-    changeEngine([&] { engine.setImage(name, image); });
+    engine.setImage(name, image);
+    update();
 }
 
 void ShaderPreview::setOutputEnabled(OutputKind kind, bool enabled) {
-    changeEngine([&] { engine.outputs().setEnabled(kind, enabled); });
+    engine.outputs().setEnabled(kind, enabled);
+    update();
 }
 
 void ShaderPreview::setOutputSettings(const OutputSettings &settings) {
@@ -381,10 +373,10 @@ void ShaderPreview::reportPointer(const QPointF &position) {
 
 void ShaderPreview::mousePressEvent(QMouseEvent *event) {
     if (event->button() == Qt::LeftButton) reportPointer(event->position());
-    QOpenGLWidget::mousePressEvent(event);
+    QRhiWidget::mousePressEvent(event);
 }
 
 void ShaderPreview::mouseMoveEvent(QMouseEvent *event) {
     reportPointer(event->position());
-    QOpenGLWidget::mouseMoveEvent(event);
+    QRhiWidget::mouseMoveEvent(event);
 }

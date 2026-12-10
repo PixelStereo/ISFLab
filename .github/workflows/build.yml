@@ -48,7 +48,7 @@ jobs:
         if: runner.os != 'macOS'
         with:
           version: '6.8.3'
-          modules: qtmultimedia
+          modules: qtmultimedia qtshadertools
           arch: ${{ runner.os == 'Windows' && 'win64_msvc2022_64' || 'linux_gcc_64' }}
           cache: true
       - name: Install Linux build dependencies
@@ -67,7 +67,7 @@ jobs:
         run: |
           py=python3
           if [[ "$RUNNER_OS" == Windows ]]; then py=python; fi
-          "$py" scripts/build_omt.py "$RUNNER_TEMP/omt"
+          "$py" third_party/pxs-av/scripts/build_omt.py "$RUNNER_TEMP/omt"
       - name: Release file suffix
         if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
         shell: bash
@@ -93,7 +93,7 @@ jobs:
               qt_prefix="$(brew --prefix qt)"
               args+=("-DCMAKE_PREFIX_PATH=$qt_prefix" "-DISFLAB_MACOS_DEPLOY_LIBPATH=$qt_prefix/lib")
               ;;
-            Linux) args+=(-DISFLAB_TEST_OPENGL=ON) ;;
+            Linux) args+=(-DISFLAB_TEST_GPU=ON) ;;
           esac
           cmake -S . -B build-ci "${args[@]}"
       - run: cmake --build build-ci --config Release --parallel

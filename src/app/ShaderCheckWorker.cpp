@@ -21,7 +21,6 @@ void emitLine(const QByteArray &line) {
 }
 
 int runShaderCheckWorker(int argc, char **argv) {
-    ShaderPreview::configureDefaultFormat(); // same GLSL version as the preview
     QGuiApplication app(argc, argv);
 #ifdef Q_OS_MACOS
     hideMacApplicationFromDock();

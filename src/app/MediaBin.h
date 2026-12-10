@@ -123,7 +123,7 @@ private:
     QString toolTipOf(const ShaderEntry &entry) const; // path, categories and tags
     void updateRow(const QString &path); // after a preview error came or went: its kind, badge and tooltip only
 
-    // Row stills: one shader is rendered per timer tick (the offscreen OpenGL surface needs the GUI thread), visible rows
+    // Row stills: one shader is rendered per timer tick (the offscreen renderer is used from the GUI thread), visible rows
     // only, and each one is kept until its source changes
     void requestThumbnail(const QString &path);
     void dropThumbnail(const QString &path);

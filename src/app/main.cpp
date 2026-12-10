@@ -35,7 +35,6 @@ int main(int argc, char *argv[]) {
         if (std::strcmp(argv[i], ShaderCheckWorkerFlag) == 0) return runShaderCheckWorker(argc, argv);
     QLocale::setDefault(QLocale(QLocale::English));
     QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
-    ShaderPreview::configureDefaultFormat();
     QApplication app(argc, argv);
     app.setApplicationName("ISFLab");
     app.setApplicationVersion(ISFLAB_VERSION);

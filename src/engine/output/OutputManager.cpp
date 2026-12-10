@@ -1,6 +1,4 @@
 #include "OutputManager.h"
-#include <QOpenGLContext>
-#include <QOpenGLExtraFunctions>
 #include <algorithm>
 #include <cstring>
 
@@ -10,6 +8,7 @@ QString outputKindName(OutputKind kind) {
     case OutputKind::Spout: return QStringLiteral("Spout");
     case OutputKind::V4l2: return QStringLiteral("Virtual webcam (v4l2loopback)");
     case OutputKind::Omt: return QStringLiteral("OMT");
+    case OutputKind::Ndi: return QStringLiteral("NDI®");
     }
     return {};
 }
@@ -42,6 +41,12 @@ bool outputCompiled(OutputKind kind) {
 #else
         return false;
 #endif
+    case OutputKind::Ndi:
+#ifdef ISFLAB_OUTPUT_NDI
+        return true;
+#else
+        return false;
+#endif
     }
     return false;
 }
@@ -65,7 +70,7 @@ OutputManager::OutputManager() {
     clock.start();
 }
 
-OutputManager::~OutputManager() = default; // release() has already run with the context current
+OutputManager::~OutputManager() = default; // release() has already run, the QRhi still there
 
 void OutputManager::setSettings(const OutputSettings &settings) { current = settings; }
 
@@ -90,7 +95,10 @@ void OutputManager::setEnabled(OutputKind kind, bool enabled) {
         setState(kind, State::Ok, QStringLiteral("Starting…"));
         return;
     }
-    if (outputIsGpu(kind)) gpu[int(kind)].reset();
+    if (outputIsGpu(kind)) {
+        gpu[int(kind)].reset();
+        shared[int(kind)].reset();
+    }
     else {
         stopCpu();                // the thread runs the outputs: stop it, then start the ones that remain
         cpu[int(kind)].reset();
@@ -119,13 +127,13 @@ void OutputManager::startCpu(const QSize &size) {
     stopCpu();
     cpuSize = size;
     std::vector<std::shared_ptr<CpuOutput>> running;
-    for (OutputKind kind : {OutputKind::V4l2, OutputKind::Omt}) {
+    for (OutputKind kind : CpuOutputKinds) {
         const int i = int(kind);
         if (!wanted[i] || failed[i]) continue;
         // A running output that can change its size keeps running
         if (!cpu[i] || cpu[i]->fixedSize()) {
-            cpu[i] = kind == OutputKind::V4l2 ? std::shared_ptr<CpuOutput>(createV4l2Output())
-                                              : std::shared_ptr<CpuOutput>(createOmtOutput());
+            cpu[i] = kind == OutputKind::V4l2 ? createV4l2Output()
+                   : kind == OutputKind::Omt ? createOmtOutput() : createNdiOutput();
             QString error;
             if (!cpu[i] || !cpu[i]->start(current, size, &error)) {
                 cpu[i].reset();
@@ -149,22 +157,21 @@ void OutputManager::startCpu(const QSize &size) {
 }
 
 void OutputManager::releaseBuffers() {
-    if (pixelBuffers[0]) {
-        auto *context = QOpenGLContext::currentContext();
-        if (context) context->functions()->glDeleteBuffers(kBuffers, pixelBuffers);
-        std::memset(pixelBuffers, 0, sizeof pixelBuffers);
-    }
-    bufferSize = {};
-    framesRead = 0;
+    // A read-back in flight writes its result later: wait for it before the results are reused or destroyed
+    if (rhi && std::any_of(readbacks.begin(), readbacks.end(), [](const Readback &r) { return r.busy; }))
+        rhi->finish();
+    for (auto &readback : readbacks) readback.result.data.clear();
 }
 
 void OutputManager::release() {
     stopCpu();
+    releaseBuffers();
     for (auto &output : gpu) output.reset();
+    for (auto &copy : shared) copy.reset();
     for (auto &output : cpu) output.reset();
     testStarted = false;
     cpuSize = {};
-    releaseBuffers();
+    rhi = nullptr;
     for (int i = 0; i < OutputKindCount; ++i) failed[i] = false;
 }
 
@@ -174,8 +181,30 @@ void OutputManager::refreshState(OutputKind kind, const QString &text) {
     setState(kind, State::Ok, text, receivers);
 }
 
-void OutputManager::publish(unsigned framebuffer, unsigned texture, const QSize &size, unsigned hostFramebuffer) {
-    if (!anyWanted || size.isEmpty()) return;
+void OutputManager::publishShared(OutputKind kind, QRhiCommandBuffer *cb, QRhiTexture *picture) {
+    const int i = int(kind);
+    if (!shared[i]) shared[i] = std::make_unique<Shared>();
+    auto &copy = *shared[i];
+    if (copy.target.size() != picture->pixelSize() &&
+        !copy.target.create(rhi, QRhiTexture::BGRA8, picture->pixelSize()))
+        return;
+    auto *updates = rhi->nextResourceUpdateBatch();
+    // The picture's first row is its bottom, as Syphon expects; Spout expects the top
+    if (!copy.blit.prepare(rhi, copy.target.target.get(), picture, kind == OutputKind::Spout, updates)) {
+        updates->release();
+        return;
+    }
+    const QSize size = picture->pixelSize();
+    cb->beginPass(copy.target.target.get(), Qt::black, {1.0f, 0}, updates);
+    copy.blit.draw(cb, QRhiViewport(0, 0, size.width(), size.height()));
+    cb->endPass();
+    gpu[i]->publish(cb, copy.target.texture.get());
+}
+
+void OutputManager::publish(QRhi *device, QRhiCommandBuffer *cb, QRhiTexture *picture) {
+    if (!anyWanted || !picture) return;
+    rhi = device;
+    const QSize size = picture->pixelSize();
     ++counter;
     for (OutputKind kind : {OutputKind::Syphon, OutputKind::Spout}) {
         const int i = int(kind);
@@ -183,7 +212,7 @@ void OutputManager::publish(unsigned framebuffer, unsigned texture, const QSize 
         if (!gpu[i]) {
             gpu[i] = kind == OutputKind::Syphon ? createSyphonOutput() : createSpoutOutput();
             QString error;
-            if (!gpu[i] || !gpu[i]->start(current, &error)) {
+            if (!gpu[i] || !gpu[i]->start(current, rhi, &error)) {
                 gpu[i].reset();
                 failed[i] = true;
                 setState(kind, State::Error, error.isEmpty() ? QStringLiteral("Could not start.") : error);
@@ -191,52 +220,42 @@ void OutputManager::publish(unsigned framebuffer, unsigned texture, const QSize 
             }
             setState(kind, State::Ok, current.name);
         }
-        gpu[i]->publish({texture, size, hostFramebuffer});
+        publishShared(kind, cb, picture);
         if (counter % 30 == 1) refreshState(kind, current.name);
     }
     bool wantsCpu = testWanted;
-    for (OutputKind kind : {OutputKind::V4l2, OutputKind::Omt}) wantsCpu |= wanted[int(kind)] && !failed[int(kind)];
+    for (OutputKind kind : CpuOutputKinds) wantsCpu |= wanted[int(kind)] && !failed[int(kind)];
     if (!wantsCpu) return;
     if (cpuSize != size) startCpu(size);
     if (!thread) return;
-    readBack(framebuffer, size);
+    readBack(cb, picture);
     if (counter % 30 == 1)
-        for (OutputKind kind : {OutputKind::V4l2, OutputKind::Omt})
+        for (OutputKind kind : CpuOutputKinds)
             if (cpu[int(kind)]) refreshState(kind, states[int(kind)].text);
 }
 
-void OutputManager::readBack(unsigned framebuffer, const QSize &size) {
-    auto *gl = QOpenGLContext::currentContext()->extraFunctions();
-    const GLsizeiptr bytes = GLsizeiptr(size.width()) * size.height() * 4;
-    if (!pixelBuffers[0] || bufferSize != size) { // only when the size changes
-        if (!pixelBuffers[0]) gl->glGenBuffers(kBuffers, pixelBuffers);
-        for (unsigned buffer : pixelBuffers) {
-            gl->glBindBuffer(GL_PIXEL_PACK_BUFFER, buffer);
-            gl->glBufferData(GL_PIXEL_PACK_BUFFER, bytes, nullptr, GL_STREAM_READ);
-        }
-        bufferSize = size;
-        framesRead = 0;
+void OutputManager::readBack(QRhiCommandBuffer *cb, QRhiTexture *picture) {
+    const auto free = std::find_if(readbacks.begin(), readbacks.end(), [](const Readback &r) { return !r.busy; });
+    if (free == readbacks.end()) {
+        ++dropped;
+        return;
     }
-    gl->glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
-    gl->glBindBuffer(GL_PIXEL_PACK_BUFFER, pixelBuffers[framesRead % kBuffers]);
-    gl->glPixelStorei(GL_PACK_ALIGNMENT, 4);
-    gl->glReadPixels(0, 0, size.width(), size.height(), GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-    ++framesRead;
-    if (framesRead >= kBuffers) { // the picture read two frames ago is complete: map it without waiting
-        gl->glBindBuffer(GL_PIXEL_PACK_BUFFER, pixelBuffers[framesRead % kBuffers]);
-        const void *pixels = gl->glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, bytes, GL_MAP_READ_BIT);
-        if (pixels) {
-            if (CpuFrame *frame = thread->acquire()) {
-                frame->rgba.resize(size_t(bytes)); // no reallocation unless the size changed
-                std::memcpy(frame->rgba.data(), pixels, size_t(bytes));
-                frame->width = size.width();
-                frame->height = size.height();
-                frame->timestamp100ns = clock.nsecsElapsed() / 100;
-                thread->submit(frame);
-            }
-            gl->glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
+    Readback *readback = &*free;
+    readback->busy = true;
+    readback->timestamp100ns = clock.nsecsElapsed() / 100;
+    readback->result.completed = [this, readback] {
+        readback->busy = false;
+        const QSize size = readback->result.pixelSize;
+        if (!thread || size != cpuSize) return; // stopped, or read before the picture changed its size
+        if (CpuFrame *frame = thread->acquire()) {
+            frame->rgba.assign(readback->result.data.cbegin(), readback->result.data.cend());
+            frame->width = size.width();
+            frame->height = size.height();
+            frame->timestamp100ns = readback->timestamp100ns;
+            thread->submit(frame);
         }
-    }
-    // A pixel buffer left bound would turn every later glReadPixels (grabFramebuffer) into a read into it
-    gl->glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+    };
+    auto *updates = rhi->nextResourceUpdateBatch();
+    updates->readBackTexture({picture}, &readback->result);
+    cb->resourceUpdate(updates);
 }

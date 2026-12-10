@@ -283,7 +283,8 @@ void MainWindow::createMenusAndToolbar() {
         omtQuality->addItem("High", 100);
         omtQuality->setCurrentIndex(qMax(0, omtQuality->findData(settings.value(SettingsKeys::OutputOmtQuality, 0).toInt())));
         const bool anyOutput = outputCompiled(OutputKind::Syphon) || outputCompiled(OutputKind::Spout) ||
-                               outputCompiled(OutputKind::V4l2) || outputCompiled(OutputKind::Omt);
+                               outputCompiled(OutputKind::V4l2) || outputCompiled(OutputKind::Omt) ||
+                               outputCompiled(OutputKind::Ndi);
         if (anyOutput) layout->addRow("Video output name", outputName);
         if (outputCompiled(OutputKind::V4l2)) layout->addRow("Virtual webcam device", v4l2Device);
         if (outputCompiled(OutputKind::Omt)) layout->addRow("OMT quality", omtQuality);

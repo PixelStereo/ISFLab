@@ -13,3 +13,6 @@ std::unique_ptr<CpuOutput> createV4l2Output() { return nullptr; }
 #ifndef ISFLAB_OUTPUT_OMT
 std::unique_ptr<CpuOutput> createOmtOutput() { return nullptr; }
 #endif
+#ifndef ISFLAB_OUTPUT_NDI
+std::unique_ptr<CpuOutput> createNdiOutput() { return nullptr; }
+#endif
