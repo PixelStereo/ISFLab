@@ -11,6 +11,10 @@ Free and open source, for macOS, Windows and Linux.
 
 </div>
 
+<p align="center">
+  <img src="docs/screenshot.png" alt="ISFLab showing the example shaders: media bin, parameters, live preview and GLSL editor" width="100%">
+</p>
+
 ## Download
 
 <div align="center">
