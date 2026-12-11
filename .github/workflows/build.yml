@@ -19,37 +19,40 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Qt 6.8 references AGL, absent from the macOS 26 SDK.
           - runner: macos-latest
             artifact: macOS-arm64
             arch: arm64
+            qt_arch: clang_64
+            qt_version: '6.10.3'
           # The Intel build is attached to the release when it passes; it does not block the release when it fails
           - runner: macos-15-intel
             artifact: macOS-x64
             arch: x64
+            qt_arch: clang_64
+            qt_version: '6.10.3'
             optional: true
           - runner: windows-latest
             artifact: Windows-x64
+            qt_arch: win64_msvc2022_64
           - runner: ubuntu-latest
             artifact: Linux-x64
+            qt_arch: linux_gcc_64
     runs-on: ${{ matrix.runner }}
     continue-on-error: ${{ matrix.optional || false }}
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
-      - name: Install macOS Qt
-        if: runner.os == 'macOS'
-        run: brew install qt
       - uses: ilammy/msvc-dev-cmd@v1
         if: runner.os == 'Windows'
         with:
           arch: x64
       - uses: jurplel/install-qt-action@v4
-        if: runner.os != 'macOS'
         with:
-          version: '6.8.3'
+          version: ${{ matrix.qt_version || '6.8.3' }}
           modules: qtmultimedia qtshadertools
-          arch: ${{ runner.os == 'Windows' && 'win64_msvc2022_64' || 'linux_gcc_64' }}
+          arch: ${{ matrix.qt_arch }}
           cache: true
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
@@ -90,8 +93,7 @@ jobs:
           fi
           case "$RUNNER_OS" in
             macOS)
-              qt_prefix="$(brew --prefix qt)"
-              args+=("-DCMAKE_PREFIX_PATH=$qt_prefix" "-DISFLAB_MACOS_DEPLOY_LIBPATH=$qt_prefix/lib")
+              args+=("-DCMAKE_PREFIX_PATH=$QT_ROOT_DIR" "-DISFLAB_MACOS_DEPLOY_LIBPATH=$QT_ROOT_DIR/lib")
               ;;
             Linux) args+=(-DISFLAB_TEST_GPU=ON) ;;
           esac
