@@ -19,15 +19,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Qt 6.8 references AGL, absent from the macOS 26 SDK.
           - runner: macos-latest
             artifact: macOS-arm64
             arch: arm64
             qt_arch: clang_64
+            qt_version: '6.10.3'
           # The Intel build is attached to the release when it passes; it does not block the release when it fails
           - runner: macos-15-intel
             artifact: macOS-x64
             arch: x64
             qt_arch: clang_64
+            qt_version: '6.10.3'
             optional: true
           - runner: windows-latest
             artifact: Windows-x64
@@ -47,7 +50,7 @@ jobs:
           arch: x64
       - uses: jurplel/install-qt-action@v4
         with:
-          version: '6.8.3'
+          version: ${{ matrix.qt_version || '6.8.3' }}
           modules: qtmultimedia qtshadertools
           arch: ${{ matrix.qt_arch }}
           cache: true
