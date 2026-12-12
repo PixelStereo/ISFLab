@@ -1,7 +1,7 @@
 // Spout output (Windows): the picture's Direct3D 11 texture is copied on the GPU into the sender's shared texture, never
-// read back. The sender is pxs-av's.
+// read back. The sender is pxs-texshare's.
 #include "VideoOutput.h"
-#include <pxs/av/spout.h>
+#include <pxs/texshare/spout.h>
 #include <rhi/qrhi.h>
 
 namespace {
@@ -14,7 +14,7 @@ public:
         }
         const auto *native = static_cast<const QRhiD3D11NativeHandles *>(rhi->nativeHandles());
         std::string why;
-        sender = pxs::av::spout::createSender(native->dev, settings.name.toStdString(), &why);
+        sender = pxs::texshare::spout::createSender(native->dev, settings.name.toStdString(), &why);
         if (!sender && error) *error = QString::fromStdString(why);
         return sender != nullptr;
     }
@@ -24,7 +24,7 @@ public:
         cb->endExternal();
     }
 private:
-    std::unique_ptr<pxs::av::spout::Sender> sender;
+    std::unique_ptr<pxs::texshare::spout::Sender> sender;
 };
 }
 

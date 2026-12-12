@@ -1,6 +1,6 @@
-// Spout input (Windows), through pxs-av's Direct3D 11 receiver: the sender's texture is copied into memory.
+// Spout input (Windows), through pxs-texshare's Direct3D 11 receiver: the sender's texture is copied into memory.
 #include "LiveInput.h"
-#include <pxs/av/spout.h>
+#include <pxs/texshare/spout.h>
 #include <d3d11.h>
 #include <wrl/client.h>
 
@@ -13,7 +13,7 @@ public:
 
     QList<LiveSender> senders() override {
         QList<LiveSender> result;
-        for (const auto &source : pxs::av::spout::senders())
+        for (const auto &source : pxs::texshare::spout::senders())
             result << LiveSender{QString::fromStdString(source.id), QString::fromStdString(source.name)};
         return result;
     }
@@ -24,7 +24,7 @@ public:
             if (!device && FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0,
                                                     D3D11_SDK_VERSION, &device, nullptr, &context)))
                 return {};
-            receiver = pxs::av::spout::createReceiver(device.Get(), sender.toStdString());
+            receiver = pxs::texshare::spout::createReceiver(device.Get(), sender.toStdString());
             if (!receiver) return {};
         }
         int width = 0, height = 0;
@@ -58,7 +58,7 @@ private:
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
     ComPtr<ID3D11Texture2D> staging;
-    std::unique_ptr<pxs::av::spout::Receiver> receiver;
+    std::unique_ptr<pxs::texshare::spout::Receiver> receiver;
 };
 }
 
