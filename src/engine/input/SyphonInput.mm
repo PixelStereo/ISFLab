@@ -1,6 +1,6 @@
-// Syphon input (macOS), through pxs-av's Metal client: the sender's texture is copied into memory.
+// Syphon input (macOS), through pxs-texshare's Metal client: the sender's texture is copied into memory.
 #include "LiveInput.h"
-#include <pxs/av/syphon.h>
+#include <pxs/texshare/syphon.h>
 #import <Metal/Metal.h>
 
 namespace {
@@ -10,7 +10,7 @@ public:
 
     QList<LiveSender> senders() override {
         QList<LiveSender> result;
-        for (const auto &source : pxs::av::syphon::servers())
+        for (const auto &source : pxs::texshare::syphon::servers())
             result << LiveSender{QString::fromStdString(source.id), QString::fromStdString(source.name)};
         return result;
     }
@@ -21,7 +21,7 @@ public:
             if (!client) {
                 device = MTLCreateSystemDefaultDevice();
                 queue = [device newCommandQueue];
-                client = pxs::av::syphon::createClient((__bridge void *)device, sender.toStdString());
+                client = pxs::texshare::syphon::createClient((__bridge void *)device, sender.toStdString());
                 if (!client) return {};
             }
             int width = 0, height = 0;
@@ -53,7 +53,7 @@ private:
     id<MTLDevice> device = nil;
     id<MTLCommandQueue> queue = nil;
     id<MTLBuffer> buffer = nil;
-    std::unique_ptr<pxs::av::syphon::Client> client;
+    std::unique_ptr<pxs::texshare::syphon::Client> client;
 };
 }
 

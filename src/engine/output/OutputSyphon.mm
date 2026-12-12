@@ -1,7 +1,7 @@
 // Syphon output (macOS): the picture's Metal texture is copied on the GPU into the server's shared surface, never read
-// back. The server is pxs-av's.
+// back. The server is pxs-texshare's.
 #include "VideoOutput.h"
-#include <pxs/av/syphon.h>
+#include <pxs/texshare/syphon.h>
 #include <rhi/qrhi.h>
 #import <Metal/Metal.h>
 
@@ -15,7 +15,7 @@ public:
         }
         const auto *native = static_cast<const QRhiMetalNativeHandles *>(rhi->nativeHandles());
         std::string why;
-        server = pxs::av::syphon::createServer((__bridge void *)native->dev, settings.name.toStdString(), &why);
+        server = pxs::texshare::syphon::createServer((__bridge void *)native->dev, settings.name.toStdString(), &why);
         if (!server && error) *error = QString::fromStdString(why);
         return server != nullptr;
     }
@@ -24,14 +24,14 @@ public:
         const auto *native = static_cast<const QRhiMetalCommandBufferNativeHandles *>(cb->nativeHandles());
         id<MTLCommandBuffer> commands = (id<MTLCommandBuffer>)native->commandBuffer;
         if (server->record((__bridge void *)commands, reinterpret_cast<void *>(picture->nativeTexture().object))) {
-            const std::shared_ptr<pxs::av::syphon::Server> shared = server; // kept until the frame is announced
+            const std::shared_ptr<pxs::texshare::syphon::Server> shared = server; // kept until the frame is announced
             [commands addCompletedHandler:^(id<MTLCommandBuffer>) { shared->publish(); }];
         }
         cb->endExternal();
     }
     int receivers() const override { return -1; } // Syphon only says whether there are any
 private:
-    std::shared_ptr<pxs::av::syphon::Server> server;
+    std::shared_ptr<pxs::texshare::syphon::Server> server;
 };
 }
 
