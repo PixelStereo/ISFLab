@@ -1,6 +1,8 @@
 // Engine logic that needs no GL context: pass size expressions and Material generators.
 #include "DimensionExpression.h"
 #include "MaterialGenerators.h"
+#include "ShaderEngine.h"
+#include <QVector2D>
 #include <cmath>
 
 namespace {
@@ -11,6 +13,34 @@ bool near(double a, double b) { return std::abs(a - b) < 1e-9; }
 }
 
 int main() {
+    ShaderEngine engine;
+    const QJsonArray inputs{
+        QJsonObject{{"NAME", "gain"}, {"TYPE", "float"}, {"MIN", 2}, {"MAX", 8}},
+        QJsonObject{{"NAME", "mode"}, {"TYPE", "long"}, {"VALUES", QJsonArray{7, 0, 9}}},
+        QJsonObject{{"NAME", "shape"}, {"TYPE", "long"}, {"VALUES", QJsonArray{7, 0, 9}}, {"DEFAULT", 12}},
+        QJsonObject{{"NAME", "style"}, {"TYPE", "long"}, {"VALUES", QJsonArray{7, 0, 9}}, {"DEFAULT", 0}},
+        QJsonObject{{"NAME", "steps"}, {"TYPE", "long"}, {"MIN", 3}, {"MAX", 9}}
+    };
+    engine.load({}, {{"INPUTS", inputs}}, {});
+    require(engine.value("gain").toDouble() == 2., "Float starts at MIN when DEFAULT is absent");
+    require(engine.value("mode").toInt() == 7, "Missing default selects first choice even when zero is available");
+    require(engine.value("shape").toInt() == 7, "Unknown choice selects first available value");
+    require(engine.value("style").toInt() == 0, "Explicit zero choice is preserved");
+    require(engine.value("steps").toInt() == 3, "Integer starts at MIN without choices or DEFAULT");
+    const auto range = [&](const QJsonArray &defaults = {}) {
+        QJsonObject input{{"NAME", "span"}, {"TYPE", "floatRange"}, {"MIN", 2}, {"MAX", 8}};
+        if (!defaults.isEmpty()) input.insert("DEFAULT", defaults);
+        engine.load({}, {{"INPUTS", QJsonArray{input}}}, {});
+        return engine.value("span").value<QVector2D>();
+    };
+    require(range() == QVector2D(2, 8), "A range starts at its native bounds without a panel");
+    require(range({3.5, 6}) == QVector2D(3.5, 6), "Native range defaults");
+    require(range({4}) == QVector2D(4, 8), "Missing upper endpoint");
+    require(range({6, 3}) == QVector2D(6, 6), "Range endpoints stay ordered");
+    const QJsonObject native{{"NAME", "span"}, {"TYPE", "floatRange"}, {"DEFAULT", QJsonArray{-4, 12}}};
+    engine.load({}, {{"INPUTS", QJsonArray{native}}}, {});
+    require(engine.value("span").value<QVector2D>() == QVector2D(-4, 12), "No implicit clipping without declared bounds");
+
     const QHash<QString, double> variables{{"WIDTH", 1920}, {"HEIGHT", 1080}, {"scale", 0.5}};
     require(near(evaluateDimension("$WIDTH / 2", variables), 960), "Division of a variable");
     require(near(evaluateDimension("floor($HEIGHT * $scale + 0.7)", variables), 540), "floor() and precedence");
