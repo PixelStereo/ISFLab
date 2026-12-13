@@ -161,10 +161,10 @@ void ShaderEngine::load(const QByteArray &code, const QJsonObject &metadata, con
                 input.value("FLAGS").toString().split(',').contains("generate_as_define"))
                 materialDefines.insert(name);
         }
-        if (type == "float") values.insert(name, value.toDouble());
+        if (type == "float") values.insert(name, value.toDouble(input.value("MIN").toDouble()));
         else if (type == "long") {
             const auto choices = input.value("VALUES").toArray();
-            int initial = value.toInt();
+            int initial = value.toInt(choices.isEmpty() ? input.value("MIN").toInt() : choices.first().toInt());
             if (!choices.isEmpty() && !choices.contains(QJsonValue(initial))) initial = choices.first().toInt();
             values.insert(name, initial);
         } else if (type == "bool") values.insert(name, value.toBool(value.toInt() != 0));
@@ -172,13 +172,22 @@ void ShaderEngine::load(const QByteArray &code, const QJsonObject &metadata, con
             values.insert(name, false);
             eventCounts.insert(name, 0);
         }
-        else if (type == "point2D" || type == "floatRange" || type == "point3D" || type == "color") {
+        else if (type == "floatRange") {
+            const auto endpoints = value.toArray();
+            const double minimum = input.value("MIN").toDouble(qMin(0., endpoints.at(0).toDouble()));
+            const double fallbackMax = std::max({1., endpoints.at(0).toDouble(), endpoints.at(1).toDouble()});
+            const double maximum = qMax(minimum, input.value("MAX").toDouble(fallbackMax));
+            const double lower = qBound(minimum, endpoints.at(0).toDouble(minimum), maximum);
+            const double upper = qBound(lower, endpoints.at(1).toDouble(maximum), maximum);
+            values.insert(name, QVariant::fromValue(QVector2D(lower, upper)));
+        }
+        else if (type == "point2D" || type == "point3D" || type == "color") {
             const auto components = value.toArray();
             const auto coordinate = [&](int index) {
                 const double fallback = type == "color" ? 1.0 : 0.0;
                 return components.size() > index ? components.at(index).toDouble(fallback) : fallback;
             };
-            if (type == "point2D" || type == "floatRange") values.insert(name, QVariant::fromValue(QVector2D(coordinate(0), coordinate(1))));
+            if (type == "point2D") values.insert(name, QVariant::fromValue(QVector2D(coordinate(0), coordinate(1))));
             else if (type == "point3D")
                 values.insert(name, QVariant::fromValue(QVector3D(coordinate(0), coordinate(1), coordinate(2))));
             else values.insert(name, QVariant::fromValue(QVector4D(qBound(0., coordinate(0), 1.),

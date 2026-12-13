@@ -173,14 +173,13 @@ void ParameterPanel::rebuild(const QJsonObject &header, const QString &path) {
             auto *spin = new SliderField;
             spin->setDecimals(5);
             const bool transitionProgress = name == "progress" && isTransition;
-            const auto initial = transitionProgress && transitionAnimationButton->isChecked() ? 0.0 : value.toDouble();
+            const auto initial = transitionProgress && transitionAnimationButton->isChecked() ? 0.0 : preview->value(name).toDouble();
             spin->setRange(input.value("MIN").toDouble(qMin(0., initial)), input.value("MAX").toDouble(qMax(1., initial)));
             spin->setTypedRange(input.value("MIN").toDouble(qMin(-1e6, initial)),
                                 input.value("MAX").toDouble(qMax(1e6, initial)));
             spin->setSingleStep(0.01);
             spin->setValue(initial);
             parameters->addWidget(spin);
-            preview->setValue(name, spin->value());
             if (transitionProgress) {
                 preview->setTransitionAnimation(transitionAnimationButton->isChecked());
                 connect(preview, &ShaderPreview::timeChanged, spin, [=] {
@@ -210,28 +209,26 @@ void ParameterPanel::rebuild(const QJsonObject &header, const QString &path) {
                 auto *combo = new QComboBox;
                 for (int i = 0; i < values.size(); ++i)
                     combo->addItem((i < labels.size() ? labels.at(i).toString(QString::number(values.at(i).toInt())) : QString::number(values.at(i).toInt())), values.at(i).toInt());
-                combo->setCurrentIndex(qMax(0, combo->findData(value.toInt())));
-                preview->setValue(name, combo->currentData());
+                combo->setCurrentIndex(qMax(0, combo->findData(preview->value(name).toInt())));
                 connect(combo, &QComboBox::currentIndexChanged, this, [=] { preview->setValue(name, combo->currentData()); });
                 parameters->addWidget(combo);
             } else {
                 auto *spin = new SliderField;
                 const int minimum = input.value("MIN").toInt(std::numeric_limits<int>::min());
                 const int maximum = input.value("MAX").toInt(std::numeric_limits<int>::max());
-                const int initial = value.toInt();
+                const int initial = preview->value(name).toInt();
                 spin->setDecimals(0);
                 spin->setRange(input.contains("MIN") ? minimum : qMin(0., double(initial) - 100.),
                                input.contains("MAX") ? maximum : qMax(100., double(initial) + 100.));
                 spin->setTypedRange(minimum, maximum);
                 spin->setValue(initial);
-                preview->setValue(name, int(spin->value()));
                 connect(spin, &SliderField::valueEdited, this, [=](double v) { preview->setValue(name, int(v)); });
                 parameters->addWidget(spin);
             }
         } else if (kind == "floatRange") {
-            const auto initial = value.toArray();
-            const double minimum = input.value("MIN").toDouble(0.);
-            const double maximum = qMax(minimum, input.value("MAX").toDouble(1.));
+            const auto initial = preview->value(name).value<QVector2D>();
+            const double minimum = input.value("MIN").toDouble(qMin(0., double(initial.x())));
+            const double maximum = qMax(minimum, input.value("MAX").toDouble(qMax(1., double(initial.y()))));
             auto *lower = new SliderField;
             auto *upper = new SliderField;
             for (auto *field : {lower, upper}) {
@@ -239,8 +236,8 @@ void ParameterPanel::rebuild(const QJsonObject &header, const QString &path) {
                 field->setRange(minimum, maximum);
                 field->setTypedRange(minimum, maximum);
             }
-            lower->setValue(at(initial, 0).toDouble(minimum));
-            upper->setValue(qMax(lower->value(), at(initial, 1).toDouble(maximum)));
+            lower->setValue(initial.x());
+            upper->setValue(initial.y());
             lower->setAccessibleName("Range start");
             upper->setAccessibleName("Range end");
             parameters->addWidget(lower);
@@ -256,7 +253,6 @@ void ParameterPanel::rebuild(const QJsonObject &header, const QString &path) {
                 if (v < lower->value()) lower->setValue(v);
                 updateRange();
             });
-            updateRange();
         } else if (kind == "point2D" || kind == "point3D") {
             auto *row = new QWidget;
             auto *layout = new QFormLayout(row);
