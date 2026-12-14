@@ -41,7 +41,7 @@ foreach(private GuiPrivate ShaderToolsPrivate)
         message(FATAL_ERROR "Qt6::${private} not found: QRhi needs Qt's private headers")
     endif()
 endforeach()
-set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 
@@ -101,7 +101,7 @@ add_subdirectory(third_party/pxs-texshare EXCLUDE_FROM_ALL)
 set(live_source src/engine/input/NoLiveInput.cpp)
 set(live_libraries)
 if(APPLE)
-    set_property(TARGET ISFLabEngine PROPERTY OBJCXX_STANDARD 17)
+    set_property(TARGET ISFLabEngine PROPERTY OBJCXX_STANDARD 20)
     set(live_source src/engine/input/SyphonInput.mm)
     set_source_files_properties(src/engine/input/SyphonInput.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     set(live_libraries pxs-texshare::syphon "-framework Metal")
@@ -279,7 +279,7 @@ if(APPLE AND ISFLAB_QUICKLOOK)
         set(extension_attributes "${attributes}")
         configure_file(src/quicklook/Extension.plist.in "${CMAKE_CURRENT_BINARY_DIR}/${target}.plist.in" @ONLY)
         add_executable(${target} MACOSX_BUNDLE ${ARGN} src/quicklook/ShaderImage.h src/quicklook/ShaderImage.mm)
-        set_target_properties(${target} PROPERTIES BUNDLE_EXTENSION appex AUTOMOC OFF OBJCXX_STANDARD 17
+        set_target_properties(${target} PROPERTIES BUNDLE_EXTENSION appex AUTOMOC OFF OBJCXX_STANDARD 20
             MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_BINARY_DIR}/${target}.plist.in"
             MACOSX_BUNDLE_GUI_IDENTIFIER "studio.pixelstereo.isflab.${suffix}"
             MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
@@ -403,7 +403,7 @@ endif()
 
 if(APPLE AND BUILD_TESTING AND ISFLAB_TEST_GPU)
     add_executable(ISFLabSyphonTest MACOSX_BUNDLE tests/SyphonTest.mm)
-    set_target_properties(ISFLabSyphonTest PROPERTIES AUTOMOC OFF OBJCXX_STANDARD 17
+    set_target_properties(ISFLabSyphonTest PROPERTIES AUTOMOC OFF OBJCXX_STANDARD 20
         MACOSX_BUNDLE_GUI_IDENTIFIER "studio.pixelstereo.isflab.syphon-test")
     set_source_files_properties(tests/SyphonTest.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     target_link_libraries(ISFLabSyphonTest PRIVATE Qt6::Widgets ISFLabEngine pxs-texshare::syphon "-framework Metal")

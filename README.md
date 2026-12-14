@@ -48,7 +48,7 @@ Free and open source, for macOS, Windows and Linux.
 
 ## Build from source
 
-Needs **Qt 6.7+** (Widgets, Multimedia, Shader Tools and Qt's private headers), **CMake 3.21+** and a **C++17** compiler.
+Needs **Qt 6.7+** (Widgets, Multimedia, Shader Tools and Qt's private headers), **CMake 3.21+** and a **C++20** compiler.
 
 ```sh
 git clone --recurse-submodules https://github.com/PixelStereo/ISFLab.git

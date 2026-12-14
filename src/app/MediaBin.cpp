@@ -127,7 +127,7 @@ MediaBin::MediaBin(QWidget *parent) : QWidget(parent) {
     categoryScroll->setMinimumSize(250, 88);
     categoryScroll->setMaximumHeight(150);
     categoryLayout->addWidget(categoryScroll);
-    connect(categoryButton, &QToolButton::toggled, this, [=](bool expanded) {
+    connect(categoryButton, &QToolButton::toggled, this, [=, this](bool expanded) {
         categoryButton->setArrowType(expanded ? Qt::DownArrow : Qt::RightArrow);
         categoryPanel->setVisible(expanded);
         if (expanded) categorySearch->setFocus();

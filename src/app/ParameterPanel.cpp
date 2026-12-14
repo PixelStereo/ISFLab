@@ -59,8 +59,8 @@ std::unique_ptr<LiveInput> chooseLiveInput(QWidget *parent, const QString &liveN
     QDialog dimensions(parent);
     dimensions.setWindowTitle("Shared video dimensions");
     auto *form = new QFormLayout(&dimensions);
-    auto *width = new SliderField;
-    auto *height = new SliderField;
+    auto *width = new pxs::SliderField;
+    auto *height = new pxs::SliderField;
     for (auto *field : {width, height}) {
         field->setDecimals(0);
         field->setRange(1, 3840);
@@ -170,7 +170,7 @@ void ParameterPanel::rebuild(const QJsonObject &header, const QString &path) {
         auto *layout = kind == "image" ? sources : parameters;
         layout->addWidget(plainLabel(input.value("LABEL").toString(name) + " (" + kind + ")"));
         if (kind == "float") {
-            auto *spin = new SliderField;
+            auto *spin = new pxs::SliderField;
             spin->setDecimals(5);
             const bool transitionProgress = name == "progress" && isTransition;
             const auto initial = transitionProgress && transitionAnimationButton->isChecked() ? 0.0 : preview->value(name).toDouble();
@@ -182,27 +182,27 @@ void ParameterPanel::rebuild(const QJsonObject &header, const QString &path) {
             parameters->addWidget(spin);
             if (transitionProgress) {
                 preview->setTransitionAnimation(transitionAnimationButton->isChecked());
-                connect(preview, &ShaderPreview::timeChanged, spin, [=] {
+                connect(preview, &ShaderPreview::timeChanged, spin, [=, this] {
                     if (transitionAnimationButton->isChecked() && !spin->isEditing())
                         spin->setValue(preview->value(name).toDouble());
                 });
-                connect(spin, &SliderField::valueEdited, this, [=](double v) {
+                connect(spin, &pxs::SliderField::valueEdited, this, [=, this](double v) {
                     transitionAnimationButton->setChecked(false);
                     preview->setValue(name, v);
                 });
             } else {
-                connect(spin, &SliderField::valueEdited, this, [=](double v) { preview->setValue(name, v); });
+                connect(spin, &pxs::SliderField::valueEdited, this, [=, this](double v) { preview->setValue(name, v); });
             }
         } else if (kind == "bool") {
             auto *box = new QCheckBox("Enabled");
             box->setChecked(value.toBool(value.toInt() != 0));
             parameters->addWidget(box);
             preview->setValue(name, box->isChecked());
-            connect(box, &QCheckBox::toggled, this, [=](bool v) { preview->setValue(name, v); });
+            connect(box, &QCheckBox::toggled, this, [=, this](bool v) { preview->setValue(name, v); });
         } else if (kind == "event") {
             auto *button = new QPushButton("Trigger");
             parameters->addWidget(button);
-            connect(button, &QPushButton::clicked, this, [=] { preview->setValue(name, true); });
+            connect(button, &QPushButton::clicked, this, [=, this] { preview->setValue(name, true); });
         } else if (kind == "long") {
             const auto values = input.value("VALUES").toArray(), labels = input.value("LABELS").toArray();
             if (!values.isEmpty()) {
@@ -210,10 +210,10 @@ void ParameterPanel::rebuild(const QJsonObject &header, const QString &path) {
                 for (int i = 0; i < values.size(); ++i)
                     combo->addItem((i < labels.size() ? labels.at(i).toString(QString::number(values.at(i).toInt())) : QString::number(values.at(i).toInt())), values.at(i).toInt());
                 combo->setCurrentIndex(qMax(0, combo->findData(preview->value(name).toInt())));
-                connect(combo, &QComboBox::currentIndexChanged, this, [=] { preview->setValue(name, combo->currentData()); });
+                connect(combo, &QComboBox::currentIndexChanged, this, [=, this] { preview->setValue(name, combo->currentData()); });
                 parameters->addWidget(combo);
             } else {
-                auto *spin = new SliderField;
+                auto *spin = new pxs::SliderField;
                 const int minimum = input.value("MIN").toInt(std::numeric_limits<int>::min());
                 const int maximum = input.value("MAX").toInt(std::numeric_limits<int>::max());
                 const int initial = preview->value(name).toInt();
@@ -222,15 +222,15 @@ void ParameterPanel::rebuild(const QJsonObject &header, const QString &path) {
                                input.contains("MAX") ? maximum : qMax(100., double(initial) + 100.));
                 spin->setTypedRange(minimum, maximum);
                 spin->setValue(initial);
-                connect(spin, &SliderField::valueEdited, this, [=](double v) { preview->setValue(name, int(v)); });
+                connect(spin, &pxs::SliderField::valueEdited, this, [=, this](double v) { preview->setValue(name, int(v)); });
                 parameters->addWidget(spin);
             }
         } else if (kind == "floatRange") {
             const auto initial = preview->value(name).value<QVector2D>();
             const double minimum = input.value("MIN").toDouble(qMin(0., double(initial.x())));
             const double maximum = qMax(minimum, input.value("MAX").toDouble(qMax(1., double(initial.y()))));
-            auto *lower = new SliderField;
-            auto *upper = new SliderField;
+            auto *lower = new pxs::SliderField;
+            auto *upper = new pxs::SliderField;
             for (auto *field : {lower, upper}) {
                 field->setDecimals(4);
                 field->setRange(minimum, maximum);
@@ -242,14 +242,14 @@ void ParameterPanel::rebuild(const QJsonObject &header, const QString &path) {
             upper->setAccessibleName("Range end");
             parameters->addWidget(lower);
             parameters->addWidget(upper);
-            const auto updateRange = [=] {
+            const auto updateRange = [=, this] {
                 preview->setValue(name, QVariant::fromValue(QVector2D(lower->value(), upper->value())));
             };
-            connect(lower, &SliderField::valueEdited, lower, [=](double v) {
+            connect(lower, &pxs::SliderField::valueEdited, lower, [=](double v) {
                 if (v > upper->value()) upper->setValue(v);
                 updateRange();
             });
-            connect(upper, &SliderField::valueEdited, upper, [=](double v) {
+            connect(upper, &pxs::SliderField::valueEdited, upper, [=](double v) {
                 if (v < lower->value()) lower->setValue(v);
                 updateRange();
             });
@@ -259,12 +259,12 @@ void ParameterPanel::rebuild(const QJsonObject &header, const QString &path) {
             layout->setContentsMargins(0, 0, 0, 0);
             auto *pad = new PointPad(row);
             layout->addRow(pad);
-            auto *x = new SliderField, *y = new SliderField;
-            auto *z = kind == "point3D" ? new SliderField : nullptr;
+            auto *x = new pxs::SliderField, *y = new pxs::SliderField;
+            auto *z = kind == "point3D" ? new pxs::SliderField : nullptr;
             const auto min = input.value("MIN").toArray(), max = input.value("MAX").toArray(), initial = value.toArray();
             const auto lower = [=](int axis) { return at(min, axis).toDouble(-1); };
             const auto upper = [=](int axis) { return qMax(lower(axis), at(max, axis).toDouble(1)); };
-            const auto configureAxis = [&](SliderField *field, int axis, const QString &label) {
+            const auto configureAxis = [&](pxs::SliderField *field, int axis, const QString &label) {
                 field->setDecimals(4);
                 field->setRange(lower(axis), upper(axis));
                 field->setTypedRange(at(min, axis).toDouble(-10000), at(max, axis).toDouble(10000));
@@ -275,7 +275,7 @@ void ParameterPanel::rebuild(const QJsonObject &header, const QString &path) {
             configureAxis(x, 0, "X");
             configureAxis(y, 1, "Y");
             if (z) configureAxis(z, 2, "Z");
-            const auto updatePoint = [=] {
+            const auto updatePoint = [=, this] {
                 const auto normalize = [=](int axis, double coordinate) {
                     const double span = upper(axis) - lower(axis);
                     return span > 0 ? qBound(0., (coordinate - lower(axis)) / span, 1.) : 0.5;
@@ -292,9 +292,9 @@ void ParameterPanel::rebuild(const QJsonObject &header, const QString &path) {
                 y->setValue(lower(1) + point.y() * (upper(1) - lower(1)));
                 updatePoint();
             };
-            connect(x, &SliderField::valueEdited, row, updatePoint);
-            connect(y, &SliderField::valueEdited, row, updatePoint);
-            if (z) connect(z, &SliderField::valueEdited, row, updatePoint);
+            connect(x, &pxs::SliderField::valueEdited, row, updatePoint);
+            connect(y, &pxs::SliderField::valueEdited, row, updatePoint);
+            if (z) connect(z, &pxs::SliderField::valueEdited, row, updatePoint);
             if (!z && name.compare("mouse", Qt::CaseInsensitive) == 0) {
                 auto *trackMouse = new QCheckBox("Use mouse in preview");
                 trackMouse->setToolTip("Drive this input by moving the pointer over the rendered image.");
@@ -322,7 +322,7 @@ void ParameterPanel::rebuild(const QJsonObject &header, const QString &path) {
             parameters->addWidget(row);
         } else if (kind == "color") {
             const auto rgba = value.toArray();
-            auto *picker = new ColorPicker;
+            auto *picker = new pxs::ColorPicker;
             picker->setSettingsKey(SettingsKeys::PreviewColorPicker);
             const auto applyColor = [this, name](const QColor &color) {
                 preview->setValue(name, QVariant::fromValue(QVector4D(color.redF(), color.greenF(), color.blueF(), color.alphaF())));
@@ -331,7 +331,7 @@ void ParameterPanel::rebuild(const QJsonObject &header, const QString &path) {
                 qBound(0., at(rgba, 0).toDouble(1), 1.), qBound(0., at(rgba, 1).toDouble(1), 1.),
                 qBound(0., at(rgba, 2).toDouble(1), 1.), qBound(0., at(rgba, 3).toDouble(1), 1.)));
             applyColor(picker->color());
-            connect(picker, &ColorPicker::colorEdited, this, applyColor);
+            connect(picker, &pxs::ColorPicker::colorEdited, this, applyColor);
             parameters->addWidget(picker);
         } else if (kind == "image") {
             const bool fxSource = name == "inputImage" && shaderType == ISFType::FX;
@@ -354,7 +354,7 @@ void ParameterPanel::rebuild(const QJsonObject &header, const QString &path) {
                 defaultButton->setCheckable(true);
                 showDefault(true);
             }
-            connect(button, &QPushButton::clicked, this, [=] {
+            connect(button, &QPushButton::clicked, this, [=, this] {
                 const auto path = QFileDialog::getOpenFileName(this, "Choose image", browseFolder ? browseFolder() : QString());
                 if (path.isEmpty()) return;
                 const QImage image(path);
@@ -366,7 +366,7 @@ void ParameterPanel::rebuild(const QJsonObject &header, const QString &path) {
                 showDefault(false);
                 sourceStatus->setText("Image: " + QFileInfo(path).fileName());
             });
-            connect(chooseShader, &QPushButton::clicked, this, [=] {
+            connect(chooseShader, &QPushButton::clicked, this, [=, this] {
                 const auto path = QFileDialog::getOpenFileName(this, "Choose ISF generator", browseFolder ? browseFolder() : QString(), ISFScanner::shaderFileFilter());
                 if (path.isEmpty()) return;
                 const auto shader = ShaderEntry::read(path);
@@ -396,7 +396,7 @@ void ParameterPanel::rebuild(const QJsonObject &header, const QString &path) {
                 };
                 showTestCard(true);
                 connect(preview, &ShaderPreview::testCardActiveChanged, testCard, showTestCard);
-                connect(testCard, &QPushButton::clicked, this, [=] {
+                connect(testCard, &QPushButton::clicked, this, [=, this] {
                     showTestCard(true);
                     preview->useTestCard();
                     sourceStatus->setText("Animated test card");
@@ -410,7 +410,7 @@ void ParameterPanel::rebuild(const QJsonObject &header, const QString &path) {
                 const QString liveName = "GStreamer shared memory";
 #endif
                 auto *live = new QPushButton("Choose " + liveName + " input…");
-                connect(live, &QPushButton::clicked, this, [=] {
+                connect(live, &QPushButton::clicked, this, [=, this] {
                     auto input = chooseLiveInput(this, liveName);
                     if (!input) return;
                     const auto issue = input->error();
@@ -420,7 +420,7 @@ void ParameterPanel::rebuild(const QJsonObject &header, const QString &path) {
                 });
                 layout->addWidget(live);
             } else {
-                connect(defaultButton, &QPushButton::clicked, this, [=] {
+                connect(defaultButton, &QPushButton::clicked, this, [=, this] {
                     showDefault(true);
                     preview->setImage(name, {});
                     sourceStatus->setText(defaultName);
