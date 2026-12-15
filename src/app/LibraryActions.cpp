@@ -87,7 +87,32 @@ void LibraryActions::exportFiltered(bool zip) {
     }
 }
 
+void LibraryActions::duplicateShaders(const QStringList &paths) {
+    if (refuseWhileLoading()) return;
+    const QString title = "Duplicate";
+    QStringList failures;
+    QStringList created;
+    for (const auto &path : paths) {
+        const auto entry = ShaderEntry::read(path);
+        if (!entry) { failures << path + ": The file could not be read."; continue; }
+        QString copy;
+        const auto error = copyShaderToFolder(*entry, QFileInfo(path).absolutePath(), copy);
+        if (!error.isEmpty()) { failures << path + ": " + error; continue; }
+        bin->addFiles({copy}, bin->groupOf(path));
+        created << QFileInfo(copy).canonicalFilePath();
+    }
+    if (!created.isEmpty()) bin->requestSelection(created.last());
+    if (!failures.isEmpty()) {
+        QMessageBox report(QMessageBox::Warning, title,
+                           QString("%1 shader(s) duplicated. %2 error(s).").arg(created.size()).arg(failures.size()),
+                           QMessageBox::Ok, window);
+        report.setDetailedText(failures.join('\n'));
+        report.exec();
+    }
+}
+
 void LibraryActions::actOnShaders(const QStringList &paths, MediaBin::FileAction action) {
+    if (action == MediaBin::FileAction::Duplicate) return duplicateShaders(paths);
     const bool trash = action == MediaBin::FileAction::Trash;
     const bool copy = action == MediaBin::FileAction::Copy;
     const QString title = trash ? "Move to Trash" : copy ? "Copy to Folder" : "Move to Folder";

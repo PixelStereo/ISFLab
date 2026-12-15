@@ -31,6 +31,8 @@ public:
     void findDuplicates();
     // Compiles each shader offscreen and moves those that fail to ERR (and those that now pass out of it).
     void checkShaders(const QStringList &paths);
+    // Copies each shader next to the original under a new name (name_2, name_3…) and lists the copies in the bin.
+    void duplicateShaders(const QStringList &paths);
     void actOnShaders(const QStringList &paths, MediaBin::FileAction action);
 
 private:

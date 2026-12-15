@@ -29,7 +29,7 @@ class QVBoxLayout;
 class MediaBin final : public QWidget {
     Q_OBJECT
 public:
-    enum class FileAction { Copy, Move, Trash };
+    enum class FileAction { Copy, Move, Trash, Duplicate };
 
     explicit MediaBin(QWidget *parent = nullptr);
     ~MediaBin() override;
@@ -51,6 +51,8 @@ public:
     ISFType binType(const ShaderEntry &entry) const;
     bool matches(const ShaderEntry &entry) const;
     QStringList filteredErrors() const;
+    // Folder row a shader is listed under
+    QString groupOf(const QString &path) const { return entryGroups.value(path); }
     QStringList selectedPaths() const; // the shaders selected in the list, as it shows them
 
     // What reloading from disk found

@@ -301,6 +301,7 @@ void MediaBin::showContextMenu(const QPoint &position) {
         if (ok && !name.trimmed().isEmpty()) setTag(paths, name, true);
     });
     menu.addSeparator();
+    menu.addAction("Duplicate", this, [this, paths] { emit fileActionRequested(paths, FileAction::Duplicate); });
     menu.addAction("Copy to Folder…", this, [this, paths] { emit fileActionRequested(paths, FileAction::Copy); });
     menu.addAction("Move to Folder…", this, [this, paths] { emit fileActionRequested(paths, FileAction::Move); });
 #ifdef Q_OS_MACOS
