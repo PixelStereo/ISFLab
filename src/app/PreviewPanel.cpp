@@ -61,8 +61,8 @@ PreviewPanel::PreviewPanel(QWidget *parent) : QWidget(parent) {
         QDialog dialog(this);
         dialog.setWindowTitle("Fixed render resolution");
         auto *form = new QFormLayout(&dialog);
-        auto *width = new SliderField;
-        auto *height = new SliderField;
+        auto *width = new pxs::SliderField;
+        auto *height = new pxs::SliderField;
         for (auto *field : {width, height}) {
             field->setDecimals(0);
             field->setRange(1, 8192);
@@ -83,7 +83,7 @@ PreviewPanel::PreviewPanel(QWidget *parent) : QWidget(parent) {
     auto *transport = new QHBoxLayout;
     auto *playing = new QPushButton("Pause");
     auto *reset = new QPushButton("Reset");
-    auto *timeline = new SliderField;
+    auto *timeline = new pxs::SliderField;
     timeline->setRange(0, 120);
     timeline->setDecimals(2);
     timeline->setTypedRange(0, 86400);
@@ -112,7 +112,7 @@ PreviewPanel::PreviewPanel(QWidget *parent) : QWidget(parent) {
     };
     connect(audioLive, &QAction::triggered, this, [=] { applyAudio(ShaderPreview::AudioMode::Live, {}); });
     connect(audioOff, &QAction::triggered, this, [=] { applyAudio(ShaderPreview::AudioMode::Off, {}); });
-    connect(audioFileAction, &QAction::triggered, this, [=] {
+    connect(audioFileAction, &QAction::triggered, this, [=, this] {
         const auto previous = QSettings().value(SettingsKeys::AudioFile).toString();
         const auto file = QFileDialog::getOpenFileName(this, "Audio file to loop", previous,
                                                        "Audio (*.wav *.mp3 *.flac *.ogg *.m4a *.aac *.aif *.aiff);;All files (*)");
@@ -137,10 +137,10 @@ PreviewPanel::PreviewPanel(QWidget *parent) : QWidget(parent) {
     connect(preview, &ShaderPreview::timeChanged, this, [=](double seconds) {
         if (!timeline->isEditing()) timeline->setValue(seconds);
     });
-    connect(timeline, &SliderField::valueEdited, preview, &ShaderPreview::seek);
-    connect(reset, &QPushButton::clicked, this, [=] { preview->seek(0); });
+    connect(timeline, &pxs::SliderField::valueEdited, preview, &ShaderPreview::seek);
+    connect(reset, &QPushButton::clicked, this, [=, this] { preview->seek(0); });
     playing->setCheckable(true);
-    connect(playing, &QPushButton::toggled, this, [=](bool paused) {
+    connect(playing, &QPushButton::toggled, this, [=, this](bool paused) {
         preview->setPlaying(!paused);
         playing->setText(paused ? "Play" : "Pause");
     });

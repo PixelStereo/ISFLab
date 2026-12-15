@@ -127,7 +127,7 @@ void HeaderInspector::addTable(const QString &key, const QStringList &columns, Q
         up->setEnabled(row > 0 && (!passes || row < rows.size() - 1));
         down->setEnabled(row >= 0 && row + 1 < rows.size() - int(passes));
     };
-    const auto commit = [=](QJsonObject header, const QJsonArray &rows) {
+    const auto commit = [=, this](QJsonObject header, const QJsonArray &rows) {
         if (rows.isEmpty()) header.remove(key);
         else header.insert(key, rows);
         document->writeHeader(header);
@@ -139,7 +139,7 @@ void HeaderInspector::addTable(const QString &key, const QStringList &columns, Q
         up->setEnabled(row > 0 && (!passes || row < count - 1));
         down->setEnabled(row >= 0 && row + 1 < count - int(passes));
     });
-    connect(table, &QTableWidget::itemChanged, page, [=](QTableWidgetItem *cell) {
+    connect(table, &QTableWidget::itemChanged, page, [=, this](QTableWidgetItem *cell) {
         const auto header = readHeader();
         if (!header) return;
         auto rows = header->value(key).toArray();

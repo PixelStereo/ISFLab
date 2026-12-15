@@ -633,7 +633,7 @@ void MainWindow::updateImageTabs(const QJsonObject &header) {
         auto *image = plainLabel("Loading image…");
         image->setAlignment(Qt::AlignCenter);
         page->setWidget(image);
-        const auto loadImage = [=, loaded = false](int index) mutable {
+        const auto loadImage = [=, this, loaded = false](int index) mutable {
             if (loaded || sourceTabs->widget(index) != page) return;
             loaded = true;
             QImageReader reader(path);
