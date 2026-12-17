@@ -34,7 +34,12 @@ int main(int argc, char *argv[]) {
     for (int i = 1; i < argc; ++i)
         if (std::strcmp(argv[i], ShaderCheckWorkerFlag) == 0) return runShaderCheckWorker(argc, argv);
     QLocale::setDefault(QLocale(QLocale::English));
-    QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+#ifdef Q_OS_LINUX
+    // Qt draws its own file dialogs unless a platform theme supplies native ones;
+    // the desktop portal routes them to GNOME, KDE, etc. Keep any theme the user set.
+    if (!qEnvironmentVariableIsSet("QT_QPA_PLATFORMTHEME"))
+        qputenv("QT_QPA_PLATFORMTHEME", "xdgdesktopportal");
+#endif
     QApplication app(argc, argv);
     app.setApplicationName("ISFLab");
     app.setApplicationVersion(ISFLAB_VERSION);
