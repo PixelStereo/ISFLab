@@ -4,6 +4,7 @@
 #include "ShaderTypes.h"
 #include "ShaderThumbnail.h"
 #include "UiHelpers.h"
+#include <QAccessible>
 #include <QApplication>
 #include <QCheckBox>
 #include <QDir>
@@ -877,7 +878,15 @@ void MediaBin::refresh() {
         item->setToolTip(1, previewErrors.value(entry.path, ISFScanner::typeToString(kind)));
         item->setToolTip(0, toolTipOf(entry));
     }
-    if (inserted) tree->sortItems(0, Qt::AscendingOrder);
+    if (inserted) {
+        // A sort emits layoutChanged, and Qt 6.12's macOS accessibility bridge
+        // crashes on it (QMacAccessibilityElement indexes an array at -1).
+        // Keep accessibility off while the tree is sorted.
+        const bool wasActive = QAccessible::isActive();
+        if (wasActive) QAccessible::setActive(false);
+        tree->sortItems(0, Qt::AscendingOrder);
+        if (wasActive) QAccessible::setActive(true);
+    }
     refsDirty = true; // its rows are all there now: applyFilter() builds what it walks
     applyFilter();
 }
