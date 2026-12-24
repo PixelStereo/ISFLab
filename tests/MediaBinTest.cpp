@@ -2,6 +2,7 @@
 // flat mode, and that the filter state and the list never disagree. Runs offscreen.
 #include "MediaBin.h"
 #include "AppStyle.h"
+#include "SettingsKeys.h"
 #include "ShaderTypes.h"
 #include <QApplication>
 #include <QCheckBox>
@@ -179,6 +180,28 @@ int main(int argc, char **argv) {
             t.start();
             while (t.elapsed() < 200) QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
             check(!cleared.isLoading() && cleared.shaders().isEmpty(), "clearing mid-load drops what was still being read");
+        }
+        {
+            // More shaders than one batch: a category only the last ones have stays unchecked, one that is gone is forgotten
+            const QString big = d + "/big";
+            QVariantMap many;
+            for (int i = 0; i < 1600; ++i) {
+                const QString file = big + QString("/S%1.fs").arg(i, 4, 10, QChar('0'));
+                write(file, i < 1590 ? R"(/*{"CATEGORIES":["Early"],"INPUTS":[]}*/ void main() {})"
+                                     : R"(/*{"CATEGORIES":["Late"],"INPUTS":[]}*/ void main() {})");
+                many.insert(QFileInfo(file).canonicalFilePath(), big);
+            }
+            QSettings session(d + "/big.ini", QSettings::IniFormat);
+            session.setValue("mediaBin/entries", many);
+            session.setValue(SettingsKeys::BinDisabledCategories, QStringList({"late", "nowhere"}));
+            MediaBin large;
+            large.restoreSession(session);
+            spin(large);
+            QSettings kept(d + "/bigKept.ini", QSettings::IniFormat);
+            large.saveSession(kept);
+            check(large.shaders().size() == 1600 &&
+                      kept.value(SettingsKeys::BinDisabledCategories).toStringList() == QStringList({"late"}),
+                  "a category that comes with a later batch stays unchecked");
         }
         {
             MediaBin early; // destroyed while the worker reads: no crash, no wait for the whole list

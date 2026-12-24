@@ -673,7 +673,8 @@ void MediaBin::finishLoading(int generation) {
         emit reloaded(reloadReport);
         return;
     }
-    applyFilter(); // the "loading" suffix goes
+    categoriesDirty = true;
+    refresh(); // the "loading" suffix goes, and the categories no shader has
     emit message(QString("%1 shaders loaded.").arg(entries.size()));
 }
 
@@ -747,8 +748,11 @@ void MediaBin::updateRow(const QString &path) {
 void MediaBin::applyFilter() {
     const QSignalBlocker blockTree(tree);
     if (refsDirty) rebuildRefs();
-    categoryButton->setText(uncheckedCategories.isEmpty() ? "Categories: all" :
-        QString("Categories: %1 of %2").arg(categoryNames.size() - uncheckedCategories.size()).arg(categoryNames.size()));
+    const auto checkedCategories = std::count_if(categoryNames.cbegin(), categoryNames.cend(), [this](const QString &name) {
+        return !uncheckedCategories.contains(name.toCaseFolded());
+    });
+    categoryButton->setText(checkedCategories == categoryNames.size() ? "Categories: all" :
+        QString("Categories: %1 of %2").arg(checkedCategories).arg(categoryNames.size()));
     tagButton->setText(shownTagName.isEmpty() ? "Tag: all" : "Tag: " + shownTagName);
     bool all = true;
     for (auto *tab : typeTabs) all &= tab->isChecked();
@@ -807,7 +811,6 @@ void MediaBin::refresh() {
         if (categoryNames != categories) {
             categoryNames = categories;
             const auto query = categorySearch->text().trimmed();
-            QSet<QString> current;
             while (auto *item = categoryItems->takeAt(0)) {
                 delete item->widget();
                 delete item;
@@ -815,7 +818,6 @@ void MediaBin::refresh() {
             categoryChecks.clear();
             for (const auto &tag : categories) {
                 const auto key = tag.toCaseFolded();
-                current.insert(key);
                 auto *check = new QCheckBox(tag.isEmpty() ? "(Uncategorized)" : tag);
                 check->setChecked(!uncheckedCategories.contains(key));
                 categoryItems->addWidget(check);
@@ -827,7 +829,11 @@ void MediaBin::refresh() {
                     applyFilter();
                 });
             }
-            uncheckedCategories.intersect(current);
+        }
+        // A saved category may only come with a later batch: what no shader has is forgotten once all are read
+        if (!loading && pendingRestore.isEmpty()) {
+            const auto known = categoryChecks.keys();
+            uncheckedCategories.intersect(QSet<QString>(known.cbegin(), known.cend()));
         }
     }
     bool inserted = false;
