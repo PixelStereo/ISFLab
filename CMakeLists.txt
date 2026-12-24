@@ -80,7 +80,6 @@ qt_add_executable(ISFLab WIN32 MACOSX_BUNDLE
     src/app/LibraryActions.h src/app/LibraryActions.cpp
     src/app/PreviewPanel.h src/app/PreviewPanel.cpp
     src/app/ParameterPanel.h src/app/ParameterPanel.cpp
-    src/app/PointPad.h src/app/PointPad.cpp
     src/app/ShaderDocument.h src/app/ShaderDocument.cpp
     src/app/SourceEditor.h src/app/SourceEditor.cpp
     src/app/FindBar.h src/app/FindBar.cpp
@@ -171,7 +170,7 @@ target_link_libraries(ISFLabEngine PRIVATE pxs-av::core)
 # Shared Pixel Stereo code (SliderField, ColorPicker), pinned as a submodule
 set(PXS_BUILD_TESTS OFF)
 add_subdirectory(third_party/pxs-qt pxs EXCLUDE_FROM_ALL)
-target_link_libraries(ISFLab PRIVATE ISFLabEngine Qt6::Widgets Qt6::Multimedia pxs::theme pxs::widgets)
+target_link_libraries(ISFLab PRIVATE ISFLabEngine Qt6::Widgets Qt6::Multimedia pxs::theme pxs::widgets pxs::coreui)
 target_compile_definitions(ISFLab PRIVATE ISFLAB_VERSION="${ISFLAB_DISPLAY_VERSION}")
 if(MSVC)
     target_compile_options(ISFLab PRIVATE /utf-8)

@@ -1,11 +1,11 @@
 #include "ParameterPanel.h"
 #include "ColorPicker.h"
 #include "Library.h"
-#include "PointPad.h"
 #include "SettingsKeys.h"
 #include "ShaderPreview.h"
 #include "SliderField.h"
 #include "UiHelpers.h"
+#include <pxs/SurfaceWidget.h>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
@@ -257,7 +257,11 @@ void ParameterPanel::rebuild(const QJsonObject &header, const QString &path) {
             auto *row = new QWidget;
             auto *layout = new QFormLayout(row);
             layout->setContentsMargins(0, 0, 0, 0);
-            auto *pad = new PointPad(row);
+            auto *pad = new pxs::coreui::ControlWidget<pxs::ui::XYPad>(row);
+            pad->setSizeHint({120, 104});
+            pad->setWheelEnabled(false); // the panel scrolls
+            pad->setAccessibleName("XY position");
+            pad->setToolTip("Drag to adjust X and Y. Double-click: back to the default.");
             layout->addRow(pad);
             auto *x = new pxs::SliderField, *y = new pxs::SliderField;
             auto *z = kind == "point3D" ? new pxs::SliderField : nullptr;
@@ -280,16 +284,24 @@ void ParameterPanel::rebuild(const QJsonObject &header, const QString &path) {
                     const double span = upper(axis) - lower(axis);
                     return span > 0 ? qBound(0., (coordinate - lower(axis)) / span, 1.) : 0.5;
                 };
-                pad->setPosition({normalize(0, x->value()), normalize(1, y->value())});
+                pad->control().x.setValue(normalize(0, x->value()));
+                pad->control().y.setValue(normalize(1, y->value()));
+                pad->update();
                 const auto point = z
                     ? QVariant::fromValue(QVector3D(x->value(), y->value(), z->value()))
                     : QVariant::fromValue(QVector2D(x->value(), y->value()));
                 preview->setValue(name, point);
             };
             updatePoint();
-            pad->positionEdited = [=](const QPointF &point) {
-                x->setValue(lower(0) + point.x() * (upper(0) - lower(0)));
-                y->setValue(lower(1) + point.y() * (upper(1) - lower(1)));
+            auto &point = pad->control();
+            for (auto *axis : {&point.x, &point.y}) {
+                axis->rounded = false; // the fields below round, not the hand
+                axis->defaultValue = axis->value();
+            }
+            point.onEdit = [=, &point](pxs::ui::Edit edit) {
+                if (edit != pxs::ui::Edit::Update && edit != pxs::ui::Edit::Cancel) return;
+                x->setValue(lower(0) + point.x.value() * (upper(0) - lower(0)));
+                y->setValue(lower(1) + point.y.value() * (upper(1) - lower(1)));
                 updatePoint();
             };
             connect(x, &pxs::SliderField::valueEdited, row, updatePoint);
