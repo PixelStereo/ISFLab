@@ -124,4 +124,20 @@ void main() {})";
     require(writeLibraryZip(dir.filePath("out"), QDir::current().filePath("test-library.zip")).isEmpty(), "ZIP export failed");
     require(exportShaders(entries, dir.filePath("src")).copied == 5, "In-place organization failed");
     require(shaderFiles(dir.filePath("src"), true) == paths, "Organization scanned its own output or moved originals");
+
+    // A shader moved takes its vertex shader along, under the same free name; one shared with another shader is copied
+    require(QDir(dir.path()).mkpath("errors") && QDir(dir.path()).mkpath("moved"), "Cannot create folders");
+    write(dir.filePath("errors/Wave.fs"), "fragment");
+    write(dir.filePath("errors/Wave.vs"), "vertex");
+    write(dir.filePath("moved/Wave.vs"), "another");
+    require(moveShaderToFolder(dir.filePath("errors/Wave.fs"), dir.filePath("moved")).isEmpty(), "Move failed");
+    require(read(dir.filePath("moved/Wave_2.fs")) == "fragment" && read(dir.filePath("moved/Wave_2.vs")) == "vertex" &&
+            read(dir.filePath("moved/Wave.vs")) == "another", "The vertex shader should follow its shader");
+    require(!QFile::exists(dir.filePath("errors/Wave.fs")) && !QFile::exists(dir.filePath("errors/Wave.vs")), "Move left files behind");
+    write(dir.filePath("errors/Two.fs"), "one");
+    write(dir.filePath("errors/Two.isf"), "two");
+    write(dir.filePath("errors/Two.vs"), "both");
+    require(moveShaderToFolder(dir.filePath("errors/Two.fs"), dir.filePath("moved")).isEmpty(), "Move failed");
+    require(read(dir.filePath("moved/Two.vs")) == "both" && read(dir.filePath("errors/Two.vs")) == "both",
+            "A shared vertex shader should stay with the other shader");
 }

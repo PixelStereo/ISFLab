@@ -175,6 +175,36 @@ ExportReport exportShaders(const QList<ShaderEntry> &entries, const QString &des
     return report;
 }
 
+QString moveShaderToFolder(const QString &path, const QString &destination) {
+    const QFileInfo source(path);
+    const auto stem = source.completeBaseName();
+    const auto vertex = ISFScanner::companionVertexPath(path);
+    bool shared = false;
+    if (!vertex.isEmpty())
+        for (const auto &other : source.dir().entryInfoList(QDir::Files | QDir::Hidden))
+            shared |= other.fileName() != source.fileName() && other.completeBaseName() == stem &&
+                      ISFScanner::isShaderFile(other.fileName());
+    const QDir target(destination);
+    const auto taken = [](const QString &file) { return QFileInfo::exists(file) || QFileInfo(file).isSymLink(); };
+    QString output, vertexOutput;
+    for (int n = 1; ; ++n) {
+        const auto name = target.filePath(stem + (n == 1 ? QString() : QString("_%1").arg(n)));
+        output = name + "." + source.suffix();
+        vertexOutput = name + ".vs";
+        if (!taken(output) && (vertex.isEmpty() || !taken(vertexOutput))) break;
+    }
+    if (!vertex.isEmpty()) {
+        QFile file(vertex);
+        if (!(shared ? file.copy(vertexOutput) : file.rename(vertexOutput))) return file.errorString();
+    }
+    QFile file(path);
+    if (file.rename(output)) return {};
+    const auto error = file.errorString();
+    if (shared) QFile::remove(vertexOutput);
+    else if (!vertex.isEmpty()) QFile::rename(vertexOutput, vertex);
+    return error;
+}
+
 QByteArray shaderComparisonSource(const ShaderEntry &entry) {
     if (!entry.header || entry.madMapper || !entry.source.contains("gl_FragCoord") ||
         !ISFScanner::companionVertexPath(entry.path).isEmpty()) return entry.source;

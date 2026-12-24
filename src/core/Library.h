@@ -31,5 +31,8 @@ struct ExportReport {
 QStringList shaderFiles(const QString &folder, bool skipOrganized = false);
 ExportReport exportShaders(const QList<ShaderEntry> &entries, const QString &destination);
 QString copyShaderToFolder(const ShaderEntry &entry, const QString &destination, QString &created);
+// Moves a shader with its vertex shader, under a name free for both in the folder. A vertex shader that another shader
+// of the same name uses too is copied. Returns an error, or nothing
+QString moveShaderToFolder(const QString &path, const QString &destination);
 QByteArray shaderComparisonSource(const ShaderEntry &entry);
 std::optional<QByteArray> shaderFingerprint(const ShaderEntry &entry);

@@ -537,12 +537,8 @@ void LibraryActions::moveErrors() {
             failures << path + ": The file changed or could not be read.";
             continue;
         }
-        QString output = target.filePath(source.fileName());
-        for (int suffix = 2; QFileInfo::exists(output) || QFileInfo(output).isSymLink(); ++suffix)
-            output = target.filePath(QString("%1_%2.%3").arg(source.completeBaseName()).arg(suffix).arg(source.suffix()));
-        QFile file(path);
-        if (!file.rename(output)) {
-            failures << path + ": " + file.errorString();
+        if (const auto error = moveShaderToFolder(path, destinationPath); !error.isEmpty()) {
+            failures << path + ": " + error;
             continue;
         }
         ++moved;
