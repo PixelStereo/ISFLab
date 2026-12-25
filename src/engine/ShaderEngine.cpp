@@ -123,8 +123,10 @@ void ShaderEngine::release() {
     liveInput.reset();
     textures.clear();
     renderPasses.clear();
+    passBuffers.clear();
     screenBlit.release();
     inputBlit.release();
+    bufferBlit.release();
     unfiltered.reset();
     output.reset();
     program.reset();
@@ -404,6 +406,7 @@ void ShaderEngine::compile(QRhiResourceUpdateBatch *) {
     audioTextures.clear();
     if (source.isEmpty()) return;
     renderPasses.clear();
+    passBuffers.clear();
     resetHistory = true;
     const bool material = ISFScanner::isMadMapperMaterial(source);
     static const bool resourcesReady = [] { initializeMaterialResources(); return true; }();
@@ -524,6 +527,11 @@ void ShaderEngine::compile(QRhiResourceUpdateBatch *) {
         add(it.key(), "image");
         images[it.key()] = image;
     }
+    // ISF 1 names the persistent buffers apart: a list, or an object by name
+    QStringList persistentBuffers;
+    const auto persistent = header.value("PERSISTENT_BUFFERS");
+    for (const auto &name : persistent.toArray()) persistentBuffers << name.toString();
+    persistentBuffers << persistent.toObject().keys();
     for (int i = 0; i < passes.size(); ++i) {
         const auto pass = passes[i].toObject();
         const auto target = pass.value("TARGET").toString();
@@ -531,18 +539,29 @@ void ShaderEngine::compile(QRhiResourceUpdateBatch *) {
             const auto value = pass.value(key);
             return value.toBool() || value.toDouble() > 0;
         };
-        if (target.isEmpty() != (i == passes.size() - 1) ||
-            (!target.isEmpty() && (!identifier.match(target).hasMatch() || types.contains(target)))) {
-            reportError("Preview requires unique pass targets and a final output pass.");
-            return;
-        }
         auto &added = renderPasses.emplace_back();
-        added.target = target;
-        added.persistent = flag("PERSISTENT");
-        added.floatingPoint = flag("FLOAT");
-        added.width = pass.value("WIDTH");
-        added.height = pass.value("HEIGHT");
-        if (!target.isEmpty()) add(target, "image");
+        if (target.isEmpty()) continue;
+        auto buffer = std::find_if(passBuffers.begin(), passBuffers.end(),
+                                   [&](const PassBuffer &known) { return known.name == target; });
+        if (buffer == passBuffers.end()) {
+            // An image input of the same name is the pass's picture; any other input cannot be
+            const bool imageInput = types.value(target) == "sampler2D" && !audioTextures.contains(target);
+            if (!identifier.match(target).hasMatch() || (types.contains(target) && !imageInput)) {
+                reportError("Invalid pass target: " + target);
+                return;
+            }
+            add(target, "image");
+            PassBuffer created;
+            created.name = target;
+            created.width = pass.value("WIDTH");
+            created.height = pass.value("HEIGHT");
+            passBuffers.push_back(std::move(created));
+            buffer = std::prev(passBuffers.end());
+        }
+        buffer->persistent |= flag("PERSISTENT") || persistentBuffers.contains(target);
+        buffer->floatingPoint |= flag("FLOAT");
+        ++buffer->draws;
+        added.buffer = int(buffer - passBuffers.begin());
     }
     if (candidate->samplers.size() > 16) {
         reportError("Too many textures for this GPU.");
@@ -705,8 +724,8 @@ bool ShaderEngine::createTextures(QRhiResourceUpdateBatch *updates) {
     textures.clear();
     for (auto it = types.cbegin(); it != types.cend(); ++it) {
         if (it.value() != "sampler2D") continue;
-        if (std::any_of(renderPasses.begin(), renderPasses.end(),
-                        [&](const RenderPass &pass) { return pass.target == it.key(); })) continue;
+        if (std::any_of(passBuffers.begin(), passBuffers.end(),
+                        [&](const PassBuffer &buffer) { return buffer.name == it.key(); })) continue;
         if (audioTextures.contains(it.key())) {
             textures.push_back({it.key(), nullptr, false});
             continue;
@@ -887,18 +906,13 @@ bool ShaderEngine::renderPicture(QRhiCommandBuffer *cb, const QSize &viewportSiz
     }
     constexpr qint64 bufferBudget = 256LL * 1024 * 1024;
     qint64 bytes = fixedRenderSize.isEmpty() ? 0 : qint64(size.width()) * size.height() * 4;
-    std::vector<QSize> passSizes;
-    for (const auto &pass : renderPasses) {
-        const QSize passSize(pass.target.isEmpty() ? size : QSize(dimension(pass.width, size.width()),
-                                                                 dimension(pass.height, size.height())));
-        if (!pass.target.isEmpty()) {
-            if (passSize.isEmpty() || passSize.width() > textureLimit || passSize.height() > textureLimit) {
-                rejectBuffers("Invalid buffer dimensions for pass: " + pass.target);
-                return false;
-            }
-            bytes += qint64(passSize.width()) * passSize.height() * (pass.floatingPoint ? 32 : 8);
+    for (auto &buffer : passBuffers) {
+        buffer.size = QSize(dimension(buffer.width, size.width()), dimension(buffer.height, size.height()));
+        if (buffer.size.isEmpty() || buffer.size.width() > textureLimit || buffer.size.height() > textureLimit) {
+            rejectBuffers("Invalid buffer dimensions for pass: " + buffer.name);
+            return false;
         }
-        passSizes.push_back(passSize);
+        bytes += qint64(buffer.size.width()) * buffer.size.height() * (buffer.floatingPoint ? 32 : 8);
     }
     if (bytes > bufferBudget) {
         rejectBuffers("Preview buffers exceed 256 MiB. Try a smaller render size.");
@@ -909,13 +923,11 @@ bool ShaderEngine::renderPicture(QRhiCommandBuffer *cb, const QSize &viewportSiz
         reportCompiled();
     }
     // Release all obsolete buffers before allocating replacements.
-    for (size_t i = 0; i < renderPasses.size(); ++i) {
-        auto &pass = renderPasses[i];
-        if (pass.read && pass.read->size() != passSizes[i]) {
-            pass.read.reset();
-            pass.write.reset();
+    for (auto &buffer : passBuffers)
+        if (buffer.read && buffer.read->size() != buffer.size) {
+            buffer.read.reset();
+            buffer.write.reset();
         }
-    }
     const bool resized = !output || output->size() != size;
     if (fixedOutputError) return false;
     if (!ensurePicture(size)) {
@@ -971,7 +983,7 @@ bool ShaderEngine::renderPicture(QRhiCommandBuffer *cb, const QSize &viewportSiz
         writeFloats(block, name, {float(result)});
 
     const auto fail = [&](const QString &message) {
-        for (auto &buffer : renderPasses) {
+        for (auto &buffer : passBuffers) {
             buffer.read.reset();
             buffer.write.reset();
         }
@@ -980,18 +992,16 @@ bool ShaderEngine::renderPicture(QRhiCommandBuffer *cb, const QSize &viewportSiz
         return false;
     };
     std::vector<RhiTarget *> cleared;
-    for (size_t i = 0; i < renderPasses.size(); ++i) {
-        auto &pass = renderPasses[i];
-        if (pass.target.isEmpty()) continue;
-        if (!pass.read) {
-            const auto format = pass.floatingPoint ? QRhiTexture::RGBA32F : QRhiTexture::RGBA8;
-            pass.read = std::make_unique<RhiTarget>();
-            pass.write = std::make_unique<RhiTarget>();
-            if (!pass.read->create(rhi, format, passSizes[i]) || !pass.write->create(rhi, format, passSizes[i]))
+    for (auto &buffer : passBuffers) {
+        if (!buffer.read) {
+            const auto format = buffer.floatingPoint ? QRhiTexture::RGBA32F : QRhiTexture::RGBA8;
+            buffer.read = std::make_unique<RhiTarget>();
+            buffer.write = std::make_unique<RhiTarget>();
+            if (!buffer.read->create(rhi, format, buffer.size) || !buffer.write->create(rhi, format, buffer.size))
                 return fail("Could not allocate preview pass buffers.");
-            cleared.push_back(pass.read.get());
-        } else if (resetHistory || !pass.persistent) {
-            cleared.push_back(pass.read.get());
+            cleared.push_back(buffer.read.get());
+        } else if (resetHistory || !buffer.persistent) {
+            cleared.push_back(buffer.read.get());
         }
     }
     resetHistory = false;
@@ -1003,7 +1013,10 @@ bool ShaderEngine::renderPicture(QRhiCommandBuffer *cb, const QSize &viewportSiz
 
     for (size_t i = 0; i < renderPasses.size(); ++i) {
         auto &pass = renderPasses[i];
-        const auto passSize = passSizes[i];
+        PassBuffer *buffer = pass.buffer < 0 ? nullptr : &passBuffers[size_t(pass.buffer)];
+        const bool last = i + 1 == renderPasses.size();
+        if (!buffer && !last) continue; // the picture is the last pass's: this one would be drawn over
+        const auto passSize = buffer ? buffer->size : size;
         QByteArray passBlock = block;
         writeInt(passBlock, "PASSINDEX", int(i));
         writeFloats(passBlock, "RENDERSIZE", {float(passSize.width()), float(passSize.height())});
@@ -1020,15 +1033,16 @@ bool ShaderEngine::renderPicture(QRhiCommandBuffer *cb, const QSize &viewportSiz
             const auto &name = program->samplers.at(unit);
             QRhiTexture *texture = nullptr;
             bool repeat = false;
-            for (const auto &input : renderPasses)
-                if (input.target == name && input.read) texture = input.read->texture.get();
+            for (const auto &input : passBuffers)
+                if (input.name == name) texture = input.read->texture.get();
+            const bool drawnByPass = texture;
             for (const auto &entry : textures)
                 if (entry.name == name) {
                     texture = entry.texture.get();
                     repeat = entry.repeat;
                 }
             const auto shader = shaderInputs.find(name);
-            if (shader != shaderInputs.end() && shader->second->usable) {
+            if (!drawnByPass && shader != shaderInputs.end() && shader->second->usable) {
                 texture = shader->second->engine.picture();
                 repeat = false;
             }
@@ -1050,7 +1064,7 @@ bool ShaderEngine::renderPicture(QRhiCommandBuffer *cb, const QSize &viewportSiz
             pass.bindings->updateResources();
             pass.bound = bound;
         }
-        RhiTarget *target = pass.write ? pass.write.get() : output.get();
+        RhiTarget *target = buffer ? buffer->write.get() : output.get();
         if (!pass.pipeline) {
             pass.pipeline.reset(rhi->newGraphicsPipeline());
             pass.pipeline->setShaderStages({{QRhiShaderStage::Vertex, program->vertex},
@@ -1069,7 +1083,7 @@ bool ShaderEngine::renderPicture(QRhiCommandBuffer *cb, const QSize &viewportSiz
         }
         auto *upload = rhi->nextResourceUpdateBatch();
         upload->updateDynamicBuffer(pass.uniforms.get(), 0, quint32(passBlock.size()), passBlock.constData());
-        const QColor clear = pass.write ? QColor(0, 0, 0, 0) : background;
+        const QColor clear = buffer ? QColor(0, 0, 0, 0) : background;
         cb->beginPass(target->target.get(), clear, {1.0f, 0}, upload);
         cb->setGraphicsPipeline(pass.pipeline.get());
         cb->setViewport(QRhiViewport(0, 0, passSize.width(), passSize.height()));
@@ -1078,11 +1092,23 @@ bool ShaderEngine::renderPicture(QRhiCommandBuffer *cb, const QSize &viewportSiz
         cb->setVertexInput(0, 1, &input);
         cb->draw(3);
         cb->endPass();
-        if (pass.write) std::swap(pass.read, pass.write);
+        if (!buffer) continue;
+        std::swap(buffer->read, buffer->write);
+        if (!last) continue;
+        // A last pass with a target: its buffer is the picture
+        auto *copy = rhi->nextResourceUpdateBatch();
+        if (!bufferBlit.prepare(rhi, output->target.get(), buffer->read->texture.get(), false, copy)) {
+            copy->release();
+            return fail("Could not show the last pass.");
+        }
+        cb->beginPass(output->target.get(), background, {1.0f, 0}, copy);
+        bufferBlit.draw(cb, QRhiViewport(0, 0, size.width(), size.height()));
+        cb->endPass();
     }
+    // Paused, the next frame starts from the same history. Drawn into twice, a buffer no longer has it: it goes on.
     if (!playing)
-        for (auto &pass : renderPasses)
-            if (pass.persistent && pass.write) std::swap(pass.read, pass.write);
+        for (auto &buffer : passBuffers)
+            if (buffer.persistent && buffer.draws == 1) std::swap(buffer.read, buffer.write);
     if (outputManager.active()) // the picture as rendered, before it is fitted on the screen
         outputManager.publish(rhi, cb, output->texture.get());
     // An event input is true for exactly one frame.

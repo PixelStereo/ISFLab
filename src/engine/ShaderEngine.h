@@ -100,12 +100,19 @@ private:
         bool repeat = false;
     };
     std::vector<Texture> textures;
-    struct RenderPass {
-        QString target;
+    // A TARGET of the PASSES: several passes may draw into the same one, in turn
+    struct PassBuffer {
+        QString name;
         bool persistent = false;
         bool floatingPoint = false;
         QJsonValue width, height;
+        int draws = 0; // passes that draw into it
+        QSize size;    // this frame's
         std::unique_ptr<RhiTarget> read, write;
+    };
+    std::vector<PassBuffer> passBuffers;
+    struct RenderPass {
+        int buffer = -1; // in passBuffers; none: the picture itself
         std::unique_ptr<QRhiBuffer> uniforms;
         std::unique_ptr<QRhiShaderResourceBindings> bindings;
         std::unique_ptr<QRhiGraphicsPipeline> pipeline;
@@ -116,7 +123,7 @@ private:
     std::unique_ptr<QRhiBuffer> vertices;
     bool verticesUploaded = false;
     std::unique_ptr<QRhiSampler> clampSampler, repeatSampler;
-    Blitter screenBlit, inputBlit;
+    Blitter screenBlit, inputBlit, bufferBlit;
     std::unique_ptr<QRhiTexture> unfiltered; // the filter's input shown as it is
     QSize fixedRenderSize;
     bool fixedOutputError = false;
