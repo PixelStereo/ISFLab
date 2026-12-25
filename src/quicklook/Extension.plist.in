@@ -22,6 +22,9 @@
     <string>${MACOSX_BUNDLE_BUNDLE_VERSION}</string>
     <key>LSMinimumSystemVersion</key>
     <string>12.0</string>
+    <!-- Qt needs an NSApplication in the extension: without this it gets an icon in the Dock -->
+    <key>LSUIElement</key>
+    <true/>
     <key>NSHumanReadableCopyright</key>
     <string>${MACOSX_BUNDLE_COPYRIGHT}</string>
     <key>NSExtension</key>

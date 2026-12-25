@@ -131,6 +131,51 @@ int main(int argc, char **argv) {
         const auto pixel = image.pixelColor(image.width() / 2, image.height() / 2);
         if (qAbs(pixel.red() - 204) > 2 || qAbs(pixel.green() - 51) > 2 || qAbs(pixel.blue() - 102) > 2)
             qFatal("Multipass preview did not sample the previous pass");
+        // What other ISF hosts play: a last pass with a target, a target drawn twice, one named as an image input,
+        // a pass without a target before the last
+        const struct { const char *what, *shader; } shapes[] = {
+            {"A last pass with a target", R"(/*{"PASSES":[{"TARGET":"small","WIDTH":8,"HEIGHT":8}]}*/
+                void main() { gl_FragColor = vec4(0.8, 0.2, 0.4, 1.0); })"},
+            {"A target drawn twice", R"(/*{"PASSES":[{"TARGET":"twice"},{"TARGET":"twice"},{}]}*/
+                void main() {
+                    if (PASSINDEX == 0) gl_FragColor = vec4(0.4, 0.1, 0.2, 1.0);
+                    else if (PASSINDEX == 1) gl_FragColor = vec4(IMG_NORM_THIS_PIXEL(twice).rgb * 2.0, 1.0);
+                    else gl_FragColor = IMG_NORM_THIS_PIXEL(twice);
+                })"},
+            {"A target named as an image input",
+             R"(/*{"INPUTS":[{"NAME":"both","TYPE":"image"}],"PASSES":[{"TARGET":"both"},{}]}*/
+                void main() {
+                    if (PASSINDEX == 0) gl_FragColor = vec4(0.8, 0.2, 0.4, 1.0);
+                    else gl_FragColor = IMG_NORM_THIS_PIXEL(both);
+                })"},
+            {"A pass without a target before the last", R"(/*{"PASSES":[{},{"TARGET":"first"},{}]}*/
+                void main() {
+                    if (PASSINDEX == 0) gl_FragColor = vec4(0.0, 1.0, 0.0, 1.0);
+                    else if (PASSINDEX == 1) gl_FragColor = vec4(0.8, 0.2, 0.4, 1.0);
+                    else gl_FragColor = IMG_NORM_THIS_PIXEL(first);
+                })"},
+        };
+        for (const auto &[what, shader] : shapes) {
+            preview.load(shader, *ISFScanner::header(shader), {});
+            const auto drawn = preview.grabFramebuffer();
+            if (!compiled || drawn.isNull()) qFatal("%s: %s", what, qPrintable(status));
+            const auto centre = drawn.pixelColor(drawn.width() / 2, drawn.height() / 2);
+            if (qAbs(centre.red() - 204) > 2 || qAbs(centre.green() - 51) > 2 || qAbs(centre.blue() - 102) > 2)
+                qFatal("%s drew the wrong picture", what);
+        }
+        // ISF 1's persistent buffers keep their picture from one frame to the next
+        const QByteArray kept = R"(/*{"PERSISTENT_BUFFERS":["kept"],"PASSES":[{"TARGET":"kept"},{}]}*/
+            void main() {
+                if (PASSINDEX == 0) gl_FragColor = vec4(FRAMEINDEX == 0 ? 0.8 : IMG_NORM_THIS_PIXEL(kept).r, 0.0, 0.0, 1.0);
+                else gl_FragColor = IMG_NORM_THIS_PIXEL(kept);
+            })";
+        preview.load(kept, *ISFScanner::header(kept), {});
+        preview.setPlaying(true);
+        QImage later;
+        for (int i = 0; i < 4; ++i) later = preview.grabFramebuffer();
+        preview.setPlaying(false);
+        if (qAbs(later.pixelColor(later.width() / 2, later.height() / 2).red() - 204) > 2)
+            qFatal("PERSISTENT_BUFFERS did not keep a buffer");
         preview.setFixedRenderSize(QSize(80, 160));
         const QByteArray resolution = R"(/*{}*/
             void main() { gl_FragColor = vec4(RENDERSIZE / 255.0, 0.25, 1.0); })";
