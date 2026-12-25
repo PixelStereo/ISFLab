@@ -390,6 +390,17 @@ if(BUILD_TESTING)
     set_tests_properties(mediabin PROPERTIES TIMEOUT 60)
 endif()
 
+if(BUILD_TESTING)
+    # The Parameters panel, offscreen: nothing is drawn, no GPU needed
+    qt_add_executable(ISFLabPanelTest tests/PanelTest.cpp src/app/ParameterPanel.h src/app/ParameterPanel.cpp
+        src/app/ShaderPreview.h src/app/ShaderPreview.cpp)
+    target_include_directories(ISFLabPanelTest PRIVATE src/app)
+    target_link_libraries(ISFLabPanelTest PRIVATE ISFLabCore ISFLabEngine Qt6::Widgets Qt6::Multimedia
+        pxs::theme pxs::widgets pxs::coreui)
+    add_test(NAME panel COMMAND ISFLabPanelTest)
+    set_tests_properties(panel PROPERTIES TIMEOUT 60 ENVIRONMENT QT_QPA_PLATFORM=offscreen)
+endif()
+
 option(ISFLAB_TEST_GPU "Run the preview and Syphon tests in a graphical session" OFF)
 if(BUILD_TESTING AND ISFLAB_TEST_GPU)
     add_executable(ISFLabPreviewTest tests/PreviewTest.cpp src/app/ShaderPreview.cpp)

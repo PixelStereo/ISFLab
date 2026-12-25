@@ -94,7 +94,16 @@ void ParameterPanel::rebuild(const QJsonObject &header, const QString &path) {
         delete item->widget();
         delete item;
     }
-    const auto inputs = header.value("INPUTS").toArray();
+    auto inputs = header.value("INPUTS").toArray();
+    const auto passes = header.value("PASSES").toArray();
+    for (auto it = inputs.begin(); it != inputs.end();) { // an image that a pass draws takes no source
+        const auto input = it->toObject();
+        const bool drawn = input.value("TYPE").toString() == "image" &&
+            std::any_of(passes.begin(), passes.end(), [&](const QJsonValue &pass) {
+                return pass.toObject().value("TARGET") == input.value("NAME");
+            });
+        it = drawn ? inputs.erase(it) : it + 1;
+    }
     const auto shaderType = ISFScanner::classify(header);
     const bool isTransition = shaderType == ISFType::Transition;
     transitionAnimationButton->setEnabled(isTransition);
@@ -266,8 +275,11 @@ void ParameterPanel::rebuild(const QJsonObject &header, const QString &path) {
             auto *x = new pxs::SliderField, *y = new pxs::SliderField;
             auto *z = kind == "point3D" ? new pxs::SliderField : nullptr;
             const auto min = input.value("MIN").toArray(), max = input.value("MAX").toArray(), initial = value.toArray();
-            const auto lower = [=](int axis) { return at(min, axis).toDouble(-1); };
-            const auto upper = [=](int axis) { return qMax(lower(axis), at(max, axis).toDouble(1)); };
+            // Without a declared range, one that holds the default: the pad goes back to it
+            const auto lower = [=](int axis) { return at(min, axis).toDouble(qMin(-1., at(initial, axis).toDouble())); };
+            const auto upper = [=](int axis) {
+                return qMax(lower(axis), at(max, axis).toDouble(qMax(1., at(initial, axis).toDouble())));
+            };
             const auto configureAxis = [&](pxs::SliderField *field, int axis, const QString &label) {
                 field->setDecimals(4);
                 field->setRange(lower(axis), upper(axis));
